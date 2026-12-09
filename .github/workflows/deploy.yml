@@ -57,7 +57,7 @@ jobs:
             exit 1
           fi
           clasp push --force
-          clasp update-deployment "$GAS_DEPLOYMENT_ID" --description "Ver.$(TZ=Asia/Tokyo date +%Y%m%d_%H%M%S)"
+          clasp deploy -i "$GAS_DEPLOYMENT_ID" --description "Ver.$(TZ=Asia/Tokyo date +%Y%m%d_%H%M%S)"
 
       - name: Build GitHub Pages site
         if: success()
