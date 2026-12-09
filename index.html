@@ -177,7 +177,7 @@ function gasCall(action, payload, timeoutMs) {
 
 function logout() { location.reload(); }
 
-if (GAS_WEB_APP_URL !== 'YOUR_GAS_WEB_APP_URL') {
+if (/^https:\/\/script\.google\.com\/.+\/exec$/.test(GAS_WEB_APP_URL)) {
   $('gasBridge').src = GAS_WEB_APP_URL;
 } else {
   msg('loginMsg', 'GAS_WEB_APP_URLが設定されていません。公開設定を確認してください。', false);
