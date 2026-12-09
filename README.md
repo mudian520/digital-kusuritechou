@@ -1,1 +1,1 @@
-# digital-kusuritechou
+# デジタル薬手帳
