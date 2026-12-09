@@ -127,8 +127,16 @@ function isAppsScriptOrigin(origin) {
 window.addEventListener('message', event => {
   if (event.source !== $('gasBridge').contentWindow || !isAppsScriptOrigin(event.origin)) return;
   const data = event.data || {};
+  if (data.type === 'bridge-origin-error') {
+    const expected = typeof data.expectedOrigin === 'string' ? data.expectedOrigin : '不明';
+    const actual = typeof data.actualOrigin === 'string' ? data.actualOrigin : '不明';
+    return msg('loginMsg',
+      'PAGES_ORIGINが一致しません（設定: ' + expected + ' / 公開ページ: ' + actual + '）。GASのスクリプトプロパティを確認してください。',
+      false);
+  }
   if (data.type === 'bridge-ready') {
     gasOrigin = event.origin;
+    event.source.postMessage({ type: 'bridge-ack' }, event.origin);
     return;
   }
   if (event.origin !== gasOrigin) return;
@@ -178,6 +186,10 @@ function gasCall(action, payload, timeoutMs) {
 function logout() { location.reload(); }
 
 if (/^https:\/\/script\.google\.com\/.+\/exec$/.test(GAS_WEB_APP_URL)) {
+  $('gasBridge').addEventListener('load', function () {
+    // The bridge validates the sender origin before accepting this data-free handshake.
+    this.contentWindow.postMessage({ type: 'bridge-handshake' }, '*');
+  });
   $('gasBridge').src = GAS_WEB_APP_URL;
 } else {
   msg('loginMsg', 'GAS_WEB_APP_URLが設定されていません。公開設定を確認してください。', false);

@@ -18,18 +18,24 @@
     const PARENT_ORIGIN = <?!= parentOriginJson ?>;
     const statusBox = document.getElementById('status');
     const connectButton = document.getElementById('connect');
+    let parentOrigin = null;
+    let parentAcknowledged = false;
+    let handshakeTimer = null;
+    connectButton.disabled = true;
+    statusBox.textContent = '公開ページとの接続を確認しています…';
 
     function notify(data) {
-      window.parent.postMessage(data, PARENT_ORIGIN);
+      if (parentOrigin) window.parent.postMessage(data, parentOrigin);
     }
     function showError(error) {
       const text = error && error.message ? error.message : String(error);
       statusBox.textContent = text;
       statusBox.className = 'error';
-      connectButton.disabled = false;
+      connectButton.disabled = !parentAcknowledged;
       notify({ type: 'login-result', ok: false, error: text });
     }
     function connect() {
+      if (!parentAcknowledged) return;
       connectButton.disabled = true;
       statusBox.className = '';
       statusBox.textContent = 'Google Driveとスプレッドシートを準備しています…';
@@ -43,8 +49,40 @@
     }
 
     window.addEventListener('message', function (event) {
-      if (event.source !== window.parent || event.origin !== PARENT_ORIGIN) return;
+      if (event.source !== window.parent) return;
       const request = event.data;
+      if (request && request.type === 'bridge-handshake') {
+        if (event.origin !== PARENT_ORIGIN) {
+          const error = {
+            type: 'bridge-origin-error',
+            expectedOrigin: PARENT_ORIGIN,
+            actualOrigin: event.origin
+          };
+          statusBox.textContent = 'PAGES_ORIGINが公開ページのオリジンと一致しません。GASのスクリプトプロパティを確認してください。';
+          statusBox.className = 'error';
+          event.source.postMessage(error, event.origin);
+          return;
+        }
+        parentOrigin = event.origin;
+        notify({ type: 'bridge-ready' });
+        handshakeTimer = setTimeout(function () {
+          if (!parentAcknowledged) {
+            statusBox.textContent = '公開ページとの連携を確認できません。ページを再読み込みしてください。';
+            statusBox.className = 'error';
+          }
+        }, 5000);
+        return;
+      }
+      if (!parentOrigin || event.origin !== parentOrigin) return;
+      if (request && request.type === 'bridge-ack') {
+        parentAcknowledged = true;
+        if (handshakeTimer) clearTimeout(handshakeTimer);
+        statusBox.textContent = '初回はGoogleの画面でアクセスを許可してください。';
+        statusBox.className = '';
+        connectButton.disabled = false;
+        return;
+      }
+      if (!parentAcknowledged) return;
       if (!request || request.type !== 'request' || typeof request.id !== 'string') return;
       if (!['save', 'search', 'getPhoto'].includes(request.action)) return;
 
