@@ -74,7 +74,8 @@ let MAX_SIDE = null, QUALITY = null;
 let pending = [];
 let registrationDate = todayStr();
 let gasOrigin = null;
-let gasWindow = null;
+let gasPopupWindow = null;
+let gasBridgeWindow = null;
 let bridgeTimer = null;
 let backendReady = false;
 const pendingCalls = new Map();
@@ -126,8 +127,19 @@ function isAppsScriptOrigin(origin) {
     return false;
   }
 }
+function isGasPopupWindow(source) {
+  let current = source;
+  for (let depth = 0; current && current !== window && depth < 8; depth++) {
+    if (current === gasPopupWindow) return true;
+    const parent = current.parent;
+    if (parent === current) return false;
+    current = parent;
+  }
+  return false;
+}
 window.addEventListener('message', event => {
-  if (!gasWindow || event.source !== gasWindow || !isAppsScriptOrigin(event.origin)) return;
+  if (!gasPopupWindow || !isGasPopupWindow(event.source) ||
+      !isAppsScriptOrigin(event.origin)) return;
   const data = event.data || {};
   if (data.type === 'bridge-origin-error') {
     $('connectBtn').disabled = false;
@@ -140,7 +152,8 @@ window.addEventListener('message', event => {
   }
   if (data.type === 'bridge-ready') {
     gasOrigin = event.origin;
-    event.source.postMessage({ type: 'bridge-ack' }, event.origin);
+    gasBridgeWindow = event.source;
+    gasBridgeWindow.postMessage({ type: 'bridge-ack' }, event.origin);
     return;
   }
   if (event.origin !== gasOrigin) return;
@@ -187,7 +200,9 @@ function connectGoogle() {
   if (!popup) {
     return msg('loginMsg', 'GAS連携画面を開けませんでした。Safariのポップアップ設定を確認してください。', false);
   }
-  gasWindow = popup;
+  gasPopupWindow = popup;
+  gasBridgeWindow = null;
+  gasOrigin = null;
   $('connectBtn').disabled = true;
   msg('loginMsg', '別タブでGoogleアカウントに接続してください。接続後、この画面に戻ります。', true);
   bridgeTimer = setTimeout(() => {
@@ -199,7 +214,7 @@ function connectGoogle() {
 }
 
 function gasCall(action, payload, timeoutMs) {
-  if (!backendReady || !gasOrigin || !gasWindow) {
+  if (!backendReady || !gasOrigin || !gasBridgeWindow) {
     return Promise.reject(new Error('Googleアカウントに接続してください'));
   }
   const id = crypto.randomUUID();
@@ -209,7 +224,7 @@ function gasCall(action, payload, timeoutMs) {
       reject(new Error('GASから応答がありません。時間をおいて再試行してください'));
     }, timeoutMs || 60000);
     pendingCalls.set(id, { resolve: resolve, reject: reject, timer: timer });
-    gasWindow.postMessage({
+    gasBridgeWindow.postMessage({
       type: 'request', id: id, action: action, payload: payload || {}
     }, gasOrigin);
   });

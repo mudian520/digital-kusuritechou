@@ -18,19 +18,26 @@
     const PARENT_ORIGIN = <?!= parentOriginJson ?>;
     const statusBox = document.getElementById('status');
     const connectButton = document.getElementById('connect');
+    const pagesWindow = window.top.opener;
     let parentOrigin = null;
     let parentAcknowledged = false;
-    const handshakeTimer = setTimeout(function () {
-      if (!parentAcknowledged) {
-        statusBox.textContent = '公開ページとの連携を確認できません。ページを再読み込みしてください。';
-        statusBox.className = 'error';
-      }
-    }, 5000);
+    let handshakeTimer = null;
     connectButton.disabled = true;
-    statusBox.textContent = '公開ページとの接続を確認しています…';
+    if (pagesWindow) {
+      statusBox.textContent = '公開ページとの接続を確認しています…';
+      handshakeTimer = setTimeout(function () {
+        if (!parentAcknowledged) {
+          statusBox.textContent = '公開ページから応答がありません。Pages画面から連携画面を開き直してください。';
+          statusBox.className = 'error';
+        }
+      }, 5000);
+    } else {
+      statusBox.textContent = 'Pages画面から連携画面を開いてください。';
+      statusBox.className = 'error';
+    }
 
     function notify(data) {
-      if (parentOrigin && window.opener) window.opener.postMessage(data, parentOrigin);
+      if (parentOrigin && pagesWindow) pagesWindow.postMessage(data, parentOrigin);
     }
     function showError(error) {
       const text = error && error.message ? error.message : String(error);
@@ -54,7 +61,7 @@
     }
 
     window.addEventListener('message', function (event) {
-      if (!window.opener || event.source !== window.opener) return;
+      if (!pagesWindow || event.source !== pagesWindow) return;
       const request = event.data;
       if (request && request.type === 'bridge-ack') {
         if (event.origin !== PARENT_ORIGIN) {
@@ -70,7 +77,7 @@
         }
         parentOrigin = event.origin;
         parentAcknowledged = true;
-        clearTimeout(handshakeTimer);
+        if (handshakeTimer) clearTimeout(handshakeTimer);
         statusBox.textContent = '初回はGoogleの画面でアクセスを許可してください。';
         statusBox.className = '';
         connectButton.disabled = false;
@@ -101,12 +108,7 @@
     });
 
     connectButton.addEventListener('click', connect);
-    if (window.opener) {
-      window.opener.postMessage({ type: 'bridge-ready' }, '*');
-    } else {
-      statusBox.textContent = '公開ページから開いてください。';
-      statusBox.className = 'error';
-    }
+    if (pagesWindow) pagesWindow.postMessage({ type: 'bridge-ready' }, '*');
   </script>
 </body>
 </html>
