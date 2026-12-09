@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>電子お薬手帳</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span>💊 電子お薬手帳</span><button id="logoutBtn" onclick="logout()">ログアウト</button></header>
+<nav id="nav">
+  <button id="tab-reg" class="active" onclick="show('reg')">登録</button>
+  <button id="tab-ref" onclick="show('ref')">参照</button>
+  <button id="tab-settings" onclick="show('settings')">設定</button>
+</nav>
+
+<main>
+  <!-- ログイン -->
+  <section id="login" class="active">
+    <p>Googleアカウントでログインすると、<br>あなたのGoogleドライブとスプレッドシートに<br>お薬手帳のデータを保存します。</p>
+    <button class="btn" style="width:100%" onclick="login()">Googleでログイン</button>
+    <div class="msg" id="loginMsg"></div>
+  </section>
+
+  <!-- 登録画面 -->
+  <section id="reg">
+    <label>登録日（設定で変更）</label>
+    <p id="activeDate"></p>
+
+    <label>お薬手帳の写真</label>
+    <div class="row">
+      <button class="btn" onclick="document.getElementById('cam').click()">📷 撮影する</button>
+      <button class="btn sub" onclick="document.getElementById('lib').click()">🖼 写真を選ぶ</button>
+    </div>
+    <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+    <input type="file" id="lib" accept="image/*" multiple hidden>
+    <div class="thumbs" id="thumbs"></div>
+
+    <div style="margin-top:20px">
+      <button class="btn" id="saveBtn" style="width:100%" onclick="save()">保存する</button>
+    </div>
+    <div class="msg" id="regMsg"></div>
+  </section>
+
+  <!-- 参照画面 -->
+  <section id="ref">
+    <label for="qDate">日付で検索</label>
+    <input type="date" id="qDate">
+    <div class="row" style="margin-top:12px">
+      <button class="btn" onclick="search(true)">検索</button>
+      <button class="btn sub" onclick="clearSearch()">すべて表示</button>
+    </div>
+    <div id="sp">読み込み中…</div>
+    <div id="results"></div>
+  </section>
+
+  <!-- 設定画面 -->
+  <section id="settings">
+    <label for="settingDate">登録日（調剤日・受診日など）</label>
+    <input type="date" id="settingDate">
+    <button class="btn" style="width:100%;margin-top:14px" onclick="saveSettings()">設定を保存</button>
+    <div class="msg" id="settingsMsg"></div>
+    <p>ここで設定した日付を、次回以降の登録に使用します。</p>
+  </section>
+</main>
+<footer><a href="privacy.html">プライバシーポリシー</a></footer>
+
+<script>
+/* ===== OAuthクライアントIDはGitHub Actionsでデプロイ時に設定 ===== */
+const CLIENT_ID = 'YOUR_CLIENT_ID.apps.googleusercontent.com';
+/* ============================================================================ */
+
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const FOLDER_NAME = 'お薬手帳';
+const SHEET_NAME = 'お薬手帳DB';
+const MAX_SIDE = 1600, QUALITY = 0.85;
+
+let token = null, tokenExp = 0, tokenClient = null;
+let folderId = null, sheetId = null;
+let pending = [];
+let registrationDate = todayStr();
+
+/* ---------- 共通 ---------- */
+const $ = id => document.getElementById(id);
+function msg(id, text, ok) { const el = $(id); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'ng'); }
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+try {
+  const savedDate = localStorage.getItem('yk_reg_date');
+  registrationDate = /^\d{4}-\d{2}-\d{2}$/.test(savedDate || '') ? savedDate : todayStr();
+  $('settingDate').value = registrationDate;
+} catch (e) {
+  $('settingDate').value = registrationDate;
+  msg('settingsMsg', '日付設定を読み込めませんでした。ブラウザーの保存領域を確認してください。', false);
+}
+function updateActiveDate() { $('activeDate').textContent = registrationDate; }
+updateActiveDate();
+function saveSettings() {
+  const date = $('settingDate').value;
+  if (!date) return msg('settingsMsg', '日付を入力してください', false);
+  registrationDate = date;
+  updateActiveDate();
+  try {
+    localStorage.setItem('yk_reg_date', date);
+    msg('settingsMsg', '設定を保存しました', true);
+  } catch (e) {
+    msg('settingsMsg', '日付は反映しましたが、ブラウザーに保存できませんでした：' + e.message, false);
+  }
+}
+
+function show(name) {
+  ['reg', 'ref', 'settings'].forEach(n => {
+    $(n).classList.toggle('active', n === name);
+    $('tab-' + n).classList.toggle('active', n === name);
+  });
+  if (name === 'ref' && !$('results').children.length) search(false);
+}
+
+/* ---------- 認証 ---------- */
+function requestToken(prompt) {
+  return new Promise((resolve, reject) => {
+    if (!window.google || !google.accounts) return reject(new Error('Google認証の読み込み中です。少し待ってから再試行してください'));
+    if (!tokenClient) {
+      tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: CLIENT_ID, scope: SCOPE,
+        callback: () => {}, error_callback: e => tokenClient._reject && tokenClient._reject(new Error(e.type || 'ログインに失敗しました'))
+      });
+    }
+    tokenClient._reject = reject;
+    tokenClient.callback = r => {
+      if (r.error) return reject(new Error(r.error));
+      token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
+      try { localStorage.setItem('yk_hint', '1'); } catch (e) {}
+      resolve(token);
+    };
+    tokenClient.requestAccessToken({ prompt: prompt });
+  });
+}
+async function getToken() {
+  if (token && Date.now() < tokenExp) return token;
+  return requestToken('');
+}
+async function login() {
+  try {
+    await requestToken('');
+    await ensureSetup();
+    $('login').classList.remove('active');
+    $('nav').style.display = 'flex'; $('logoutBtn').style.display = 'inline-block';
+    show('reg');
+  } catch (e) { msg('loginMsg', 'ログインに失敗しました：' + e.message, false); }
+}
+function logout() {
+  if (token) google.accounts.oauth2.revoke(token, () => {});
+  token = null; folderId = null; sheetId = null;
+  location.reload();
+}
+
+/* ---------- API ---------- */
+async function api(url, opts) {
+  opts = opts || {};
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const t = await getToken();
+    const res = await fetch(url, Object.assign({}, opts, {
+      headers: Object.assign({ Authorization: 'Bearer ' + t }, opts.headers || {})
+    }));
+    if (res.status === 401 && attempt === 0) { token = null; continue; }
+    if (!res.ok) throw new Error('API error ' + res.status + ': ' + (await res.text()).slice(0, 200));
+    return res;
+  }
+}
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+
+async function findOne(q) {
+  const r = await api(DRIVE + '?spaces=drive&fields=files(id,name)&q=' + encodeURIComponent(q));
+  const j = await r.json();
+  return j.files.length ? j.files[0].id : null;
+}
+
+/* フォルダとスプレッドシートを（なければ）作成 */
+async function ensureSetup() {
+  folderId = await findOne("name='" + FOLDER_NAME + "' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  if (!folderId) {
+    const r = await api(DRIVE + '?fields=id', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' })
+    });
+    folderId = (await r.json()).id;
+  }
+  sheetId = await findOne("name='" + SHEET_NAME + "' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+  if (!sheetId) {
+    let r = await api(SHEETS, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        properties: { title: SHEET_NAME },
+        sheets: [{ properties: { title: 'records' } }, { properties: { title: 'photos' } }]
+      })
+    });
+    sheetId = (await r.json()).id;
+    await api(SHEETS + '/' + sheetId + '/values:batchUpdate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        valueInputOption: 'RAW',
+        data: [
+          { range: 'records!A1:C1', values: [['ID', '日付', '登録日時']] },
+          { range: 'photos!A1:D1', values: [['ID', 'ファイルID', 'ファイル名', 'URL']] }
+        ]
+      })
+    });
+    // フォルダへ移動
+    r = await api(DRIVE + '/' + sheetId + '?fields=parents');
+    const parents = (await r.json()).parents || [];
+    await api(DRIVE + '/' + sheetId + '?addParents=' + folderId + '&removeParents=' + parents.join(','), { method: 'PATCH' });
+  }
+}
+
+/* ---------- 画像取り込み ---------- */
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => reject(new Error('画像を読み込めませんでした'));
+    img.src = url;
+  });
+}
+async function toJpeg(file) {
+  const img = await loadImage(file);
+  const s = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', QUALITY));
+  return { blob: blob, url: URL.createObjectURL(blob) };
+}
+async function addFiles(files) {
+  for (const f of files) {
+    try { pending.push(await toJpeg(f)); } catch (e) { msg('regMsg', e.message, false); }
+  }
+  renderThumbs();
+}
+$('cam').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
+$('lib').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
+function renderThumbs() {
+  const box = $('thumbs'); box.innerHTML = '';
+  pending.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'thumb';
+    const im = document.createElement('img'); im.src = p.url;
+    const b = document.createElement('button'); b.textContent = '×';
+    b.onclick = () => { pending.splice(i, 1); renderThumbs(); };
+    d.append(im, b); box.append(d);
+  });
+}
+
+/* ---------- 保存：1件=1ID、写真をIDに紐付け ---------- */
+async function uploadPhoto(blob, name) {
+  const b = 'yk' + Date.now() + Math.random().toString(16).slice(2);
+  const meta = JSON.stringify({ name: name, parents: [folderId] });
+  const body = new Blob([
+    '--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+    '\r\n--' + b + '\r\nContent-Type: image/jpeg\r\n\r\n', blob, '\r\n--' + b + '--'
+  ]);
+  const r = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink', {
+    method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body: body
+  });
+  return r.json();
+}
+async function deleteDriveFile(id) {
+  await api(DRIVE + '/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+async function save() {
+  const date = registrationDate;
+  if (!date) return msg('regMsg', '日付を入力してください', false);
+  if (!pending.length) return msg('regMsg', '写真を追加してください', false);
+  const btn = $('saveBtn'); btn.disabled = true; btn.textContent = '保存中…';
+  const uploadedIds = [];
+  let photoRange = null;
+  let photoAppendStarted = false;
+  try {
+    await getToken();
+    const now = new Date();
+    const id = 'YKT-' + now.getFullYear() + ('0' + (now.getMonth() + 1)).slice(-2) + ('0' + now.getDate()).slice(-2) +
+      '-' + crypto.randomUUID();
+    const rows = [];
+    for (let i = 0; i < pending.length; i++) {
+      const name = id + '_' + (i + 1) + '.jpg';
+      const f = await uploadPhoto(pending[i].blob, name);
+      if (!f.id) throw new Error('Driveから写真IDが返されませんでした');
+      uploadedIds.push(f.id);
+      rows.push([id, f.id, name, f.webViewLink || '']);
+    }
+    const stamp = now.toLocaleString('sv-SE');
+    const post = (range, values) => api(SHEETS + '/' + sheetId + '/values/' + range +
+      ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: values })
+    });
+    photoAppendStarted = true;
+    const photoResponse = await post('photos!A:D', rows);
+    const photoResult = await photoResponse.json();
+    photoRange = photoResult.updates && photoResult.updates.updatedRange;
+    if (!photoRange) throw new Error('写真のシート保存位置を確認できませんでした');
+    await post('records!A:C', [[id, date, stamp]]);
+    msg('regMsg', '保存しました（ID: ' + id + ' / ' + rows.length + '枚）', true);
+    pending = []; renderThumbs(); $('results').innerHTML = '';
+  } catch (e) {
+    const cleanupErrors = [];
+    let canDeleteUploadedFiles = !photoAppendStarted;
+    if (photoRange) {
+      try {
+        await api(SHEETS + '/' + sheetId + '/values/' + encodeURIComponent(photoRange) + ':clear', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+        });
+        canDeleteUploadedFiles = true;
+      } catch (cleanupError) {
+        cleanupErrors.push('シートの一部データを削除できませんでした：' + cleanupError.message);
+      }
+    } else if (photoAppendStarted) {
+      cleanupErrors.push('写真のシート保存状態を確認できませんでした');
+    }
+    if (canDeleteUploadedFiles) {
+      for (const id of uploadedIds) {
+        try { await deleteDriveFile(id); }
+        catch (cleanupError) { cleanupErrors.push('Drive上の写真を削除できませんでした（' + id + '）：' + cleanupError.message); }
+      }
+    } else if (uploadedIds.length) {
+      cleanupErrors.push('シートとの不整合を避けるため、Drive上の写真は残しています（' + uploadedIds.join(', ') + '）');
+    }
+    const cleanupMessage = cleanupErrors.length ? ' 後片付けにも失敗しました：' + cleanupErrors.join('、') : '';
+    msg('regMsg', '保存に失敗しました：' + e.message + cleanupMessage, false);
+  }
+  btn.disabled = false; btn.textContent = '保存する';
+}
+
+/* ---------- 参照：日付で検索 ---------- */
+function clearSearch() { $('qDate').value = ''; search(false); }
+async function search(requireDate) {
+  const d = $('qDate').value;
+  if (requireDate && !d) return alert('日付を入力してください');
+  const res = $('results'), sp = $('sp');
+  res.innerHTML = ''; sp.style.display = 'block';
+  try {
+    const get = async range => (await (await api(SHEETS + '/' + sheetId + '/values/' + range)).json()).values || [];
+    const [recs, phos] = await Promise.all([get('records!A2:C'), get('photos!A2:D')]);
+    const map = {};
+    phos.forEach(p => { (map[p[0]] = map[p[0]] || []).push(p[1]); });
+    let list = recs.map(r => ({ id: r[0], date: r[1], created: r[2] || '', photoIds: map[r[0]] || [] }));
+    if (d) list = list.filter(x => x.date === d);
+    list.sort((a, b) => a.date === b.date ? (a.created < b.created ? 1 : -1) : (a.date < b.date ? 1 : -1));
+    sp.style.display = 'none'; render(list);
+  } catch (e) {
+    sp.style.display = 'none';
+    const error = document.createElement('div'); error.className = 'empty'; error.textContent = 'エラー：' + e.message;
+    res.replaceChildren(error);
+  }
+}
+function render(list) {
+  const res = $('results');
+  if (!list.length) { res.innerHTML = '<div class="empty">該当するデータはありません</div>'; return; }
+  list.forEach(r => {
+    const card = document.createElement('div'); card.className = 'card';
+    const h = document.createElement('h3'); h.textContent = r.date;
+    const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
+    card.append(h, s);
+    r.photoIds.forEach(async fid => {
+      const ph = document.createElement('div'); ph.className = 'ph'; ph.textContent = '写真を読み込み中…';
+      card.append(ph);
+      try {
+        const blob = await (await api(DRIVE + '/' + fid + '?alt=media')).blob();
+        const im = document.createElement('img'); im.src = URL.createObjectURL(blob);
+        card.replaceChild(im, ph);
+      } catch (e) { ph.textContent = '写真を読み込めませんでした'; }
+    });
+    res.append(card);
+  });
+}
+</script>
+</body>
+</html>
