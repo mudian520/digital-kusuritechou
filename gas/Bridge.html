@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; font: 14px Arial, sans-serif; color: #222; }
+    button { width: 100%; padding: 12px; border: 0; border-radius: 8px; background: #1f8a70; color: #fff; font-weight: bold; }
+    button:disabled { opacity: .6; }
+    #status { min-height: 18px; margin-top: 6px; color: #555; }
+    #status.error { color: #a12b2b; }
+  </style>
+</head>
+<body>
+  <button id="connect">Googleアカウントで接続</button>
+  <div id="status" role="status">初回はGoogleの画面でアクセスを許可してください。</div>
+  <script>
+    const PARENT_ORIGIN = <?!= parentOriginJson ?>;
+    const statusBox = document.getElementById('status');
+    const connectButton = document.getElementById('connect');
+
+    function notify(data) {
+      window.parent.postMessage(data, PARENT_ORIGIN);
+    }
+    function showError(error) {
+      const text = error && error.message ? error.message : String(error);
+      statusBox.textContent = text;
+      statusBox.className = 'error';
+      connectButton.disabled = false;
+      notify({ type: 'login-result', ok: false, error: text });
+    }
+    function connect() {
+      connectButton.disabled = true;
+      statusBox.className = '';
+      statusBox.textContent = 'Google Driveとスプレッドシートを準備しています…';
+      google.script.run
+        .withSuccessHandler(function (result) {
+          statusBox.textContent = '接続しました。';
+          notify({ type: 'login-result', ok: true, config: result.config });
+        })
+        .withFailureHandler(showError)
+        .initialize();
+    }
+
+    window.addEventListener('message', function (event) {
+      if (event.source !== window.parent || event.origin !== PARENT_ORIGIN) return;
+      const request = event.data;
+      if (!request || request.type !== 'request' || typeof request.id !== 'string') return;
+      if (!['save', 'search', 'getPhoto'].includes(request.action)) return;
+
+      google.script.run
+        .withSuccessHandler(function (result) {
+          notify({ type: 'response', id: request.id, ok: true, result: result });
+        })
+        .withFailureHandler(function (error) {
+          notify({
+            type: 'response',
+            id: request.id,
+            ok: false,
+            error: error && error.message ? error.message : String(error)
+          });
+        })
+        .runAction(request.action, request.payload || {});
+    });
+
+    connectButton.addEventListener('click', connect);
+    notify({ type: 'bridge-ready' });
+  </script>
+</body>
+</html>

@@ -1,8 +1,14 @@
-name: Deploy to GitHub Pages
+name: Deploy GAS and GitHub Pages
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'index.html'
+      - 'style.css'
+      - 'privacy.html'
+      - 'gas/**'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
@@ -23,25 +29,59 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Build site (inject OAuth client ID)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install clasp
+        run: npm install --global @google/clasp@3
+
+      - name: Configure clasp credentials
         env:
-          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          CLASP_JSON: ${{ secrets.CLASP_JSON }}
         run: |
-          if [ -z "$GOOGLE_CLIENT_ID" ]; then
-            echo "::error::Repository variable GOOGLE_CLIENT_ID is not set (Settings > Secrets and variables > Actions > Variables)"
+          if [ -z "$CLASPRC_JSON" ] || [ -z "$CLASP_JSON" ]; then
+            echo "::error::GitHub secrets CLASPRC_JSON and CLASP_JSON are required"
+            exit 1
+          fi
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          printf '%s' "$CLASP_JSON" > .clasp.json
+
+      - name: Deploy GAS backend
+        env:
+          GAS_DEPLOYMENT_ID: ${{ vars.GAS_DEPLOYMENT_ID }}
+        run: |
+          if [ -z "$GAS_DEPLOYMENT_ID" ]; then
+            echo "::error::Repository variable GAS_DEPLOYMENT_ID is not set"
+            exit 1
+          fi
+          clasp push --force
+          clasp create-deployment --deploymentId "$GAS_DEPLOYMENT_ID" --description "GitHub Actions $GITHUB_SHA"
+
+      - name: Build GitHub Pages site
+        if: success()
+        env:
+          GAS_WEB_APP_URL: ${{ vars.GAS_WEB_APP_URL }}
+        run: |
+          if [ -z "$GAS_WEB_APP_URL" ]; then
+            echo "::error::Repository variable GAS_WEB_APP_URL is not set"
             exit 1
           fi
           mkdir -p dist
           cp index.html style.css dist/
           cp privacy.html dist/
-          sed -i "s|YOUR_CLIENT_ID.apps.googleusercontent.com|${GOOGLE_CLIENT_ID}|" dist/index.html
-          grep -q "${GOOGLE_CLIENT_ID}" dist/index.html
+          sed -i "s|YOUR_GAS_WEB_APP_URL|${GAS_WEB_APP_URL}|" dist/index.html
+          grep -q "${GAS_WEB_APP_URL}" dist/index.html
 
       - uses: actions/configure-pages@v6
+        if: success()
 
       - uses: actions/upload-pages-artifact@v5
+        if: success()
         with:
           path: dist
 
       - id: deployment
+        if: success()
         uses: actions/deploy-pages@v5

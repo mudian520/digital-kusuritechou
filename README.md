@@ -1,52 +1,55 @@
-# 電子お薬手帳（GitHub Pages版）セットアップ
+# 電子お薬手帳（GitHub Pages + GAS）セットアップ
 
-## A. Google側の準備（最初の1回）
-1. https://console.cloud.google.com/ で新しいプロジェクトを作成
-2. 「APIとサービス」→「ライブラリ」で次の2つを有効化
-   - Google Drive API
-   - Google Sheets API
-3. Google Auth Platform の「ブランディング」「対象」「データアクセス」を設定
-   - 対象（Audience）：**外部**
-   - アプリ名・サポートメール・連絡先メールを入力
-   - データアクセス：追加スコープ不要（`drive.file` はコード側で要求します）
-   - ブランディングにホームページURL（`https://<ユーザー名>.github.io/<リポジトリ名>/`）とプライバシーポリシーURL（末尾に`privacy.html`）を設定
-   - 一般公開時は対象を**本番環境（In production）**にして公開する
-   - 開発・動作確認中は「テスト」のままにし、テストユーザーを登録する
-4. 「認証情報」→「認証情報を作成」→「OAuthクライアントID」
-   - アプリケーションの種類：ウェブアプリケーション
-   - 承認済みのJavaScript生成元：`https://<GitHubユーザー名>.github.io`
-     （末尾のスラッシュやリポジトリ名のパスは付けない）
-   - 承認済みのリダイレクトURIは不要
-5. 発行された「クライアントID」をコピー
+画面はGitHub Pages、データ処理はGoogle Apps Script（GAS）で実行します。GASの標準`DriveApp`・`SpreadsheetApp`を使うため、Google Drive APIとGoogle Sheets APIをCloud Consoleで有効にする必要はありません。
 
-## B. GitHub Pagesに公開（GitHub Actions）
-ファイル構成：
-```
-index.html
-style.css
-privacy.html
-.github/workflows/deploy.yml
-```
-1. GitHubで新規リポジトリを作成（例：yakutecho）し、上のファイルを `main` ブランチに置く
+## A. GASバックエンドの準備
+1. https://script.google.com/ でスタンドアロンのApps Scriptプロジェクトを作成
+2. `gas/Code.js`の内容を`Code.gs`へ貼り付け
+3. プロジェクトにHTMLファイル`Bridge`を追加し、`gas/Bridge.html`の内容を貼り付け
+4. プロジェクト設定で「appsscript.json マニフェスト ファイルをエディタで表示」を有効にし、`gas/appsscript.json`の内容を反映
+5. Apps Scriptの「プロジェクトの設定」→「スクリプト プロパティ」に次を登録
+   - `PAGES_ORIGIN`：公開するGitHub Pagesのオリジン（例：`https://<GitHubユーザー名>.github.io`。リポジトリ名のパスは含めない）
+   - `FOLDER_NAME`：`お薬手帳`
+   - `SPREADSHEET_NAME`：`お薬手帳DB`
+   - `MAX_IMAGE_SIDE`：`1600`（画像の最大辺。1〜4096）
+   - `JPEG_QUALITY`：`0.85`（JPEG品質。0より大きく1以下）
+6. 「デプロイ」→「新しいデプロイ」→「ウェブアプリ」で初回デプロイ
+   - 次のユーザーとして実行：**ウェブアプリにアクセスしているユーザー**
+   - アクセスできるユーザー：**Googleアカウントを持つ全員**（画面上の表記は環境で異なる場合があります）
+   - 発行された末尾が`/exec`のURLとデプロイIDを控える（自動デプロイで同じデプロイを更新します）
+   - プロジェクト設定にあるScript IDも控える
+7. claspによる自動デプロイのため、https://script.google.com/home/usersettings で**Google Apps Script API**を有効化
+   - これはApps Scriptのデプロイに必要なAPIで、Google Drive API・Google Sheets APIとは別です
+8. ローカルで`npm install --global @google/clasp@3`を実行し、`clasp login`でGoogleアカウントにログインして`~/.clasprc.json`を取得
+   - claspのOAuth認証情報はデプロイ権限を持つため、GitHubには必ずActions Secretとして登録し、リポジトリへコミットしない
+   - clasp標準OAuthクライアントは2027年3月に無効化予定です。長期運用では独自のDesktop OAuthクライアントを用意し、`clasp login --creds <client-secret.json>`で認証してください
+
+初回接続時、各利用者はGoogleの画面でDriveとスプレッドシートへのアクセスを許可します。データは接続した利用者自身のGoogleアカウントに保存されます。
+
+### 権限について
+GASの`DriveApp`が要求するDrive権限は`drive.file`より広く、利用者のDrive全体へのアクセスを許可する権限です。アプリのコードは「お薬手帳」フォルダとその中のスプレッドシート・写真を操作する設計ですが、Googleの許可画面では広い権限が表示されます。機微な健康情報を保存するため、公開前に権限とプライバシーポリシーを確認してください。一般公開時にGoogleのOAuth確認・審査が必要になる場合があります。
+
+## B. GitHub Actionsの設定と両方の自動デプロイ
+1. `index.html`、`style.css`、`privacy.html`、`gas/`、`.github/workflows/deploy.yml`をGitHubリポジトリの`main`ブランチに置く
 2. Settings → Pages → Build and deployment → Source を **GitHub Actions** にする
-3. Settings → Secrets and variables → Actions → **Variables** タブ → New repository variable
-   - Name: `GOOGLE_CLIENT_ID`
-   - Value: AでコピーしたクライアントID（`xxxx.apps.googleusercontent.com`）
-4. `main` にpush（または Actions タブから「Deploy to GitHub Pages」を Run workflow）
-5. 完了後、`https://<ユーザー名>.github.io/yakutecho/` で開ける
+3. Settings → Secrets and variables → Actions → **Secrets** に次を登録
+   - `CLASPRC_JSON`：Aで取得した`~/.clasprc.json`の内容
+   - `CLASP_JSON`：次の形式のJSON（`scriptId`はAで控えたScript ID）
+     ```json
+     {"scriptId":"YOUR_SCRIPT_ID","rootDir":"gas"}
+     ```
+4. 同じ設定画面の**Variables**に次を登録
+   - `GAS_DEPLOYMENT_ID`：Aで初回デプロイしたウェブアプリのデプロイID
+   - `GAS_WEB_APP_URL`：Aで控えた`/exec` URL
+5. `main`へpushすると、ワークフローがclaspでGASのコードをpushし、既存ウェブアプリを更新した後、GitHub Pagesをデプロイ
 
-ワークフローは、デプロイ時に `index.html` 内の `YOUR_CLIENT_ID.apps.googleusercontent.com` を変数の値に置き換えます。ソースにIDを直書きする必要はありません。`GOOGLE_CLIENT_ID` が未設定だとビルドが失敗します。
+`GAS_WEB_APP_URL`は既存デプロイのURLなので、更新後も同じ値を使います。初回のApps Scriptプロジェクト作成とウェブアプリデプロイだけは手動で行い、以降はGitHubへのpushでGASとPagesの両方が更新されます。Apps Scriptエディタで直接コードを変更するとGitHubの内容で上書きされるため、以後はGitHubをソース管理の正本にしてください。
 
 ## 使い方
-- 一般公開する場合はOAuth同意画面を本番環境にします。テスト環境では、登録済みテストユーザーだけが利用でき、認証が約7日で切れる場合があります
-- OAuth確認画面が表示される場合は、画面の案内に従ってください。スコープやGoogleの審査状況によっては、公開前に追加の確認・審査が必要です
-- ログイン後、マイドライブに「お薬手帳」フォルダと「お薬手帳DB」スプレッドシートが自動作成されます
+- 初回はページ内の「Googleアカウントで接続」を押してアクセスを許可します
+- 初回接続時に「お薬手帳」フォルダと「お薬手帳DB」スプレッドシートが各利用者のDriveに作成されます
   - `records`：ID / 日付 / 登録日時
   - `photos`：ID / ファイルID / ファイル名 / URL（IDで紐付け）
-- 「設定」画面の日付が登録時に使用されます。写真を撮影・選択後、登録画面で保存します
-- スマホではブラウザの「ホーム画面に追加」でアプリのように使えます
-
-## 補足
-- クライアントIDは公開されても問題ない値です。データはログインした本人のGoogleアカウントに保存され、自動的には他アカウントと共有されません（Google Drive側の共有設定に従います）
-- このアプリが作成したファイルしか操作できない権限（drive.file）のみ使うため、Drive内の他のファイルには触れません
-- アプリはログインした人自身のGoogle Driveとスプレッドシートにデータを保存します。Googleアカウント間でデータは共有されません
+- 「設定」画面の日付が登録時に使用されます
+- アプリの「ログアウト」は画面を閉じる操作です。GoogleアカウントからのApps Script権限取り消しは、Googleアカウントのセキュリティ設定から行ってください
+- スマートフォンではブラウザーの「ホーム画面に追加」でアプリのように使えます
