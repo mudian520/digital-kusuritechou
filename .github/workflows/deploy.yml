@@ -3,29 +3,90 @@ name: Deploy GAS and GitHub Pages
 on:
   push:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'style.css'
-      - 'privacy.html'
-      - 'gas/**'
-      - '.github/workflows/deploy.yml'
   workflow_dispatch:
+    inputs:
+      target:
+        description: 強制デプロイ対象（差分チェックを行わない）
+        type: choice
+        default: both
+        options:
+          - both
+          - gas
+          - pages
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# 差分判定を使うため、実行中のデプロイを途中で止めない（止めると変更が次回の差分に残らない）
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: deploy
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  # ---------------------------------------------------------------
+  # 1. GAS / Pages のファイルに変更があるかチェック
+  # ---------------------------------------------------------------
+  changes:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      gas: ${{ steps.detect.outputs.gas }}
+      pages: ${{ steps.detect.outputs.pages }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ inputs.target }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          gas=false
+          pages=false
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # 手動実行は差分を見ずに指定対象をデプロイ
+            case "$TARGET" in
+              gas)   gas=true ;;
+              pages) pages=true ;;
+              *)     gas=true; pages=true ;;
+            esac
+          elif ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            # 初回push・force pushなどで比較元が無い場合は両方デプロイ
+            echo "No comparable base commit. Deploy both."
+            gas=true
+            pages=true
+          else
+            changed="$(git diff --name-only "$BEFORE" "$AFTER")"
+            echo "Changed files:"
+            echo "$changed"
+
+            # GAS: gas/ 配下
+            if echo "$changed" | grep -qE '^gas/'; then gas=true; fi
+            # Pages: 画面ファイル
+            if echo "$changed" | grep -qE '^(index\.html|style\.css|privacy\.html)$'; then pages=true; fi
+            # ワークフロー自体の変更は両方を再デプロイして動作確認
+            if echo "$changed" | grep -qE '^\.github/workflows/deploy\.yml$'; then gas=true; pages=true; fi
+          fi
+
+          echo "gas=$gas"     >> "$GITHUB_OUTPUT"
+          echo "pages=$pages" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deploy targets"
+            echo "- GAS: $gas"
+            echo "- GitHub Pages: $pages"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------
+  # 2. GAS に変更があればデプロイ
+  # ---------------------------------------------------------------
+  deploy-gas:
+    needs: changes
+    if: needs.changes.outputs.gas == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
@@ -59,8 +120,27 @@ jobs:
           clasp push --force
           clasp deploy -i "$GAS_DEPLOYMENT_ID" --description "Ver.$(TZ=Asia/Tokyo date +%Y%m%d_%H%M%S)"
 
+  # ---------------------------------------------------------------
+  # 3. Pages に変更があればデプロイ（GASを同時に更新する場合は成功後に実行）
+  # ---------------------------------------------------------------
+  deploy-pages:
+    needs: [changes, deploy-gas]
+    if: >-
+      !cancelled() &&
+      needs.changes.outputs.pages == 'true' &&
+      (needs.deploy-gas.result == 'success' || needs.deploy-gas.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+
       - name: Build GitHub Pages site
-        if: success()
         env:
           GAS_WEB_APP_URL: ${{ vars.GAS_WEB_APP_URL }}
         run: |
@@ -69,19 +149,15 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp index.html style.css dist/
-          cp privacy.html dist/
+          cp index.html style.css privacy.html dist/
           sed -i "s|YOUR_GAS_WEB_APP_URL|${GAS_WEB_APP_URL}|" dist/index.html
           grep -q "${GAS_WEB_APP_URL}" dist/index.html
 
       - uses: actions/configure-pages@v6
-        if: success()
 
       - uses: actions/upload-pages-artifact@v5
-        if: success()
         with:
           path: dist
 
       - id: deployment
-        if: success()
         uses: actions/deploy-pages@v5
