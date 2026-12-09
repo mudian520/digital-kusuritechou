@@ -30,7 +30,7 @@
     statusBox.textContent = '公開ページとの接続を確認しています…';
 
     function notify(data) {
-      if (parentOrigin) window.top.postMessage(data, parentOrigin);
+      if (parentOrigin && window.opener) window.opener.postMessage(data, parentOrigin);
     }
     function showError(error) {
       const text = error && error.message ? error.message : String(error);
@@ -54,7 +54,7 @@
     }
 
     window.addEventListener('message', function (event) {
-      if (event.source !== window.top) return;
+      if (!window.opener || event.source !== window.opener) return;
       const request = event.data;
       if (request && request.type === 'bridge-ack') {
         if (event.origin !== PARENT_ORIGIN) {
@@ -77,6 +77,11 @@
         return;
       }
       if (!parentAcknowledged || event.origin !== parentOrigin) return;
+      if (request && request.type === 'connection-ready') {
+        statusBox.textContent = '接続しました。このタブは開いたまま、元のアプリ画面に戻ってください。';
+        statusBox.className = '';
+        return;
+      }
       if (!request || request.type !== 'request' || typeof request.id !== 'string') return;
       if (!['save', 'search', 'getPhoto'].includes(request.action)) return;
 
@@ -96,7 +101,12 @@
     });
 
     connectButton.addEventListener('click', connect);
-    window.top.postMessage({ type: 'bridge-ready' }, '*');
+    if (window.opener) {
+      window.opener.postMessage({ type: 'bridge-ready' }, '*');
+    } else {
+      statusBox.textContent = '公開ページから開いてください。';
+      statusBox.className = 'error';
+    }
   </script>
 </body>
 </html>

@@ -18,8 +18,8 @@
   <!-- ログイン -->
   <section id="login" class="active">
     <p>Googleアカウントでログインすると、<br>あなたのGoogleドライブとスプレッドシートに<br>お薬手帳のデータを保存します。</p>
-    <p>下のボタンからGoogleアカウントで接続してください。</p>
-    <iframe id="gasBridge" title="Googleアカウント連携"></iframe>
+    <p>下のボタンからGoogleアカウントで接続してください。連携画面は別タブで開きます。</p>
+    <button class="btn" id="connectBtn" style="width:100%" onclick="connectGoogle()">Googleアカウントで接続</button>
     <div class="msg" id="loginMsg"></div>
   </section>
 
@@ -75,6 +75,7 @@ let pending = [];
 let registrationDate = todayStr();
 let gasOrigin = null;
 let gasWindow = null;
+let bridgeTimer = null;
 let backendReady = false;
 const pendingCalls = new Map();
 
@@ -125,21 +126,12 @@ function isAppsScriptOrigin(origin) {
     return false;
   }
 }
-function isGasBridgeWindow(source) {
-  const bridgeWindow = $('gasBridge').contentWindow;
-  let current = source;
-  for (let depth = 0; current && current !== window && depth < 8; depth++) {
-    if (current === bridgeWindow) return true;
-    const parent = current.parent;
-    if (parent === current) return false;
-    current = parent;
-  }
-  return false;
-}
 window.addEventListener('message', event => {
-  if (!isGasBridgeWindow(event.source) || !isAppsScriptOrigin(event.origin)) return;
+  if (!gasWindow || event.source !== gasWindow || !isAppsScriptOrigin(event.origin)) return;
   const data = event.data || {};
   if (data.type === 'bridge-origin-error') {
+    $('connectBtn').disabled = false;
+    if (bridgeTimer) clearTimeout(bridgeTimer);
     const expected = typeof data.expectedOrigin === 'string' ? data.expectedOrigin : '不明';
     const actual = typeof data.actualOrigin === 'string' ? data.actualOrigin : '不明';
     return msg('loginMsg',
@@ -148,26 +140,32 @@ window.addEventListener('message', event => {
   }
   if (data.type === 'bridge-ready') {
     gasOrigin = event.origin;
-    gasWindow = event.source;
     event.source.postMessage({ type: 'bridge-ack' }, event.origin);
     return;
   }
   if (event.origin !== gasOrigin) return;
   if (data.type === 'login-result') {
-    if (!data.ok) return msg('loginMsg', '接続に失敗しました：' + data.error, false);
+    if (!data.ok) {
+      $('connectBtn').disabled = false;
+      if (bridgeTimer) clearTimeout(bridgeTimer);
+      return msg('loginMsg', '接続に失敗しました：' + data.error, false);
+    }
     if (!data.config || !Number.isInteger(data.config.maxSide) ||
         data.config.maxSide < 1 || data.config.maxSide > 4096 ||
         typeof data.config.quality !== 'number' ||
         data.config.quality <= 0 || data.config.quality > 1) {
+      $('connectBtn').disabled = false;
+      if (bridgeTimer) clearTimeout(bridgeTimer);
       return msg('loginMsg', 'GASのスクリプトプロパティ設定を確認してください', false);
     }
     MAX_SIDE = data.config.maxSide;
     QUALITY = data.config.quality;
     backendReady = true;
     $('login').classList.remove('active');
-    $('gasBridge').style.display = 'none';
     $('nav').style.display = 'flex';
     $('logoutBtn').style.display = 'inline-block';
+    if (bridgeTimer) clearTimeout(bridgeTimer);
+    event.source.postMessage({ type: 'connection-ready' }, event.origin);
     show('reg');
     return;
   }
@@ -180,6 +178,25 @@ window.addEventListener('message', event => {
     else call.reject(new Error(data.error || 'GAS処理に失敗しました'));
   }
 });
+
+function connectGoogle() {
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(GAS_WEB_APP_URL)) {
+    return msg('loginMsg', 'GAS_WEB_APP_URLが設定されていません。公開設定を確認してください。', false);
+  }
+  const popup = window.open(GAS_WEB_APP_URL, '_blank');
+  if (!popup) {
+    return msg('loginMsg', 'GAS連携画面を開けませんでした。Safariのポップアップ設定を確認してください。', false);
+  }
+  gasWindow = popup;
+  $('connectBtn').disabled = true;
+  msg('loginMsg', '別タブでGoogleアカウントに接続してください。接続後、この画面に戻ります。', true);
+  bridgeTimer = setTimeout(() => {
+    if (!backendReady) {
+      $('connectBtn').disabled = false;
+      msg('loginMsg', 'GAS連携画面から応答がありません。別タブでの接続を完了してから、もう一度お試しください。', false);
+    }
+  }, 120000);
+}
 
 function gasCall(action, payload, timeoutMs) {
   if (!backendReady || !gasOrigin || !gasWindow) {
@@ -199,12 +216,6 @@ function gasCall(action, payload, timeoutMs) {
 }
 
 function logout() { location.reload(); }
-
-if (/^https:\/\/script\.google\.com\/.+\/exec$/.test(GAS_WEB_APP_URL)) {
-  $('gasBridge').src = GAS_WEB_APP_URL;
-} else {
-  msg('loginMsg', 'GAS_WEB_APP_URLが設定されていません。公開設定を確認してください。', false);
-}
 
 /* ---------- 画像取り込み ---------- */
 function loadImage(file) {
