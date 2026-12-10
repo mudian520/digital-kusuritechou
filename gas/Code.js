@@ -1,30 +1,126 @@
-function doGet() {
-  const config = getScriptConfig_();
-  const template = HtmlService.createTemplateFromFile('Bridge');
-  template.parentOriginJson = JSON.stringify(config.PAGES_ORIGIN);
-  return template.evaluate()
-    .setTitle('お薬手帳 Google連携')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+/**
+ * 電子お薬手帳 GASバックエンド
+ *
+ * - doGet        : 認証後に公開ページ（GitHub Pages）を埋め込むホスト画面を返す
+ * - initialize   : ログイン（セッション開始）。Drive上のフォルダとスプレッドシートを準備する
+ * - runAction    : 保存・検索・写真取得（セッション有効時のみ）
+ * - logout       : セッション終了
+ */
+
+const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
+const SESSION_EXPIRED = 'SESSION_EXPIRED';
+
+// ユーザーごとに保存するプロパティ（PropertiesService.getUserProperties）
+const USER_PROP = {
+  SESSION_AT: 'SESSION_AT',
+  ROOT_FOLDER_ID: 'ROOT_FOLDER_ID',
+  PHOTO_FOLDER_ID: 'PHOTO_FOLDER_ID',
+  SPREADSHEET_ID: 'SPREADSHEET_ID'
+};
+
+const DEFAULT_PHOTO_FOLDER_NAME = '写真';
+const RECORD_HEADER = ['ID', '処方日', '登録日時'];
+const LEGACY_RECORD_HEADER = ['ID', '日付', '登録日時'];
+const PHOTO_HEADER = ['ID', 'ファイルID', 'ファイル名', 'URL'];
+
+/* ---------- Webアプリ入口 ---------- */
+
+function doGet(e) {
+  try {
+    const config = getScriptConfig_();
+    const returnUrl = parseReturnUrl_(e && e.parameter && e.parameter.return, config.PAGES_ORIGIN);
+    if (!returnUrl) {
+      throw new Error('公開ページの「Googleアカウントで接続」ボタンから開いてください');
+    }
+    const template = HtmlService.createTemplateFromFile('Host');
+    template.hostConfigJson = jsonForScript_({
+      pagesOrigin: config.PAGES_ORIGIN,
+      returnUrl: returnUrl
+    });
+    template.styleUrl = returnUrl + 'style.css';
+    return template.evaluate()
+      .setTitle('電子お薬手帳')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  } catch (error) {
+    return HtmlService.createHtmlOutput(
+      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<p style="font:16px sans-serif;padding:16px;color:#a12b2b">' + escapeHtml_(error.message) + '</p>'
+    ).setTitle('電子お薬手帳');
+  }
 }
+
+/** 戻り先URL（公開ページのディレクトリURL）を検証する。不正なら null */
+function parseReturnUrl_(value, pagesOrigin) {
+  const url = String(value || '');
+  if (url.indexOf(pagesOrigin + '/') !== 0) return null;
+  if (url.charAt(url.length - 1) !== '/') return null;
+  if (!/^[A-Za-z0-9\-._~%\/:@+=,;!$&*()]+$/.test(url)) return null;
+  return url;
+}
+
+function jsonForScript_(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+function escapeHtml_(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/* ---------- ログイン / セッション ---------- */
 
 function initialize() {
   return withUserLock_(function () {
     const config = getScriptConfig_();
-    ensureDatabase_();
+    ensureDatabase_(config);
+    startSession_();
     return {
-      ok: true,
-      config: { maxSide: config.MAX_IMAGE_SIDE, quality: config.JPEG_QUALITY }
+      maxSide: config.MAX_IMAGE_SIDE,
+      quality: config.JPEG_QUALITY,
+      sessionMs: SESSION_TIMEOUT_MS
     };
   });
 }
 
+function logout() {
+  PropertiesService.getUserProperties().deleteProperty(USER_PROP.SESSION_AT);
+  return true;
+}
+
+function startSession_() {
+  PropertiesService.getUserProperties()
+    .setProperty(USER_PROP.SESSION_AT, String(Date.now()));
+}
+
+/** セッションが有効か確認し、最終操作時刻を更新する（無操作30分でタイムアウト） */
+function requireSession_() {
+  const props = PropertiesService.getUserProperties();
+  const last = Number(props.getProperty(USER_PROP.SESSION_AT));
+  const now = Date.now();
+  if (!last || now - last > SESSION_TIMEOUT_MS) {
+    props.deleteProperty(USER_PROP.SESSION_AT);
+    throw new Error(SESSION_EXPIRED);
+  }
+  if (now - last > SESSION_TOUCH_INTERVAL_MS) {
+    props.setProperty(USER_PROP.SESSION_AT, String(now));
+  }
+}
+
 function runAction(action, payload) {
+  requireSession_();
   payload = payload || {};
   switch (action) {
     case 'save':
       return withUserLock_(function () { return saveRecord_(payload); });
     case 'search':
-      return searchRecords_(String(payload.date || ''));
+      return searchRecords_(String(payload.startMonth || ''), String(payload.endMonth || ''));
     case 'getPhoto':
       return getPhoto_(String(payload.fileId || ''));
     default:
@@ -41,6 +137,8 @@ function withUserLock_(callback) {
     lock.releaseLock();
   }
 }
+
+/* ---------- 設定（スクリプトプロパティ） ---------- */
 
 function getScriptConfig_() {
   const properties = PropertiesService.getScriptProperties();
@@ -62,9 +160,12 @@ function getScriptConfig_() {
     throw new Error('スクリプトプロパティJPEG_QUALITYは0より大きく1以下にしてください');
   }
 
+  const photoFolderName = (properties.getProperty('PHOTO_FOLDER_NAME') || '').trim();
+
   return {
     PAGES_ORIGIN: pagesOrigin,
     FOLDER_NAME: requiredProperty_(properties, 'FOLDER_NAME'),
+    PHOTO_FOLDER_NAME: photoFolderName || DEFAULT_PHOTO_FOLDER_NAME,
     SPREADSHEET_NAME: requiredProperty_(properties, 'SPREADSHEET_NAME'),
     MAX_IMAGE_SIDE: maxImageSide,
     JPEG_QUALITY: jpegQuality
@@ -79,37 +180,100 @@ function requiredProperty_(properties, name) {
   return value.trim();
 }
 
-function ensureDatabase_() {
-  const config = getScriptConfig_();
-  const folderIterator = DriveApp.getFoldersByName(config.FOLDER_NAME);
-  const folder = folderIterator.hasNext()
-    ? folderIterator.next()
-    : DriveApp.createFolder(config.FOLDER_NAME);
+/* ---------- Drive / スプレッドシートの準備 ---------- */
 
-  let spreadsheet = null;
-  const files = folder.getFilesByName(config.SPREADSHEET_NAME);
-  while (files.hasNext()) {
-    const file = files.next();
-    if (file.getMimeType() === MimeType.GOOGLE_SHEETS) {
-      spreadsheet = SpreadsheetApp.openById(file.getId());
-      break;
-    }
-  }
+/** フォルダ・写真フォルダ・スプレッドシートを（なければ）作成し、IDをユーザープロパティに保存する */
+function ensureDatabase_(config) {
+  config = config || getScriptConfig_();
+  const props = PropertiesService.getUserProperties();
 
-  if (!spreadsheet) {
-    spreadsheet = SpreadsheetApp.create(config.SPREADSHEET_NAME);
-    DriveApp.getFileById(spreadsheet.getId()).moveTo(folder);
-  }
+  const rootFolder = findOrCreateFolder_(props, USER_PROP.ROOT_FOLDER_ID, null, config.FOLDER_NAME);
+  const photoFolder = findOrCreateFolder_(
+    props, USER_PROP.PHOTO_FOLDER_ID, rootFolder, config.PHOTO_FOLDER_NAME);
+  const spreadsheet = findOrCreateSpreadsheet_(props, rootFolder, config.SPREADSHEET_NAME);
 
   const records = getOrCreateSheet_(spreadsheet, 'records');
   const photos = getOrCreateSheet_(spreadsheet, 'photos');
-  ensureHeader_(records, ['ID', '日付', '登録日時']);
-  ensureHeader_(photos, ['ID', 'ファイルID', 'ファイル名', 'URL']);
-  return { folder: folder, spreadsheet: spreadsheet, records: records, photos: photos };
+  ensureHeader_(records, RECORD_HEADER, LEGACY_RECORD_HEADER);
+  ensureHeader_(photos, PHOTO_HEADER, null);
+  return {
+    rootFolder: rootFolder,
+    photoFolder: photoFolder,
+    spreadsheet: spreadsheet,
+    records: records,
+    photos: photos
+  };
+}
+
+/** 保存済みIDで素早くスプレッドシートを開く。使えなければ作り直す */
+function openDatabase_() {
+  const savedId = PropertiesService.getUserProperties().getProperty(USER_PROP.SPREADSHEET_ID);
+  if (savedId) {
+    try {
+      const spreadsheet = SpreadsheetApp.openById(savedId);
+      const records = spreadsheet.getSheetByName('records');
+      const photos = spreadsheet.getSheetByName('photos');
+      if (records && photos) return { spreadsheet: spreadsheet, records: records, photos: photos };
+    } catch (error) {
+      // 削除・権限なし：下で作り直す
+    }
+  }
+  return ensureDatabase_();
+}
+
+function findOrCreateFolder_(props, key, parent, name) {
+  const savedId = props.getProperty(key);
+  if (savedId) {
+    const saved = getLiveFolder_(savedId);
+    if (saved) return saved;
+  }
+  const iterator = parent ? parent.getFoldersByName(name) : DriveApp.getFoldersByName(name);
+  let folder;
+  if (iterator.hasNext()) {
+    folder = iterator.next();
+  } else {
+    folder = parent ? parent.createFolder(name) : DriveApp.createFolder(name);
+  }
+  props.setProperty(key, folder.getId());
+  return folder;
+}
+
+function getLiveFolder_(id) {
+  try {
+    const folder = DriveApp.getFolderById(id);
+    return folder.isTrashed() ? null : folder;
+  } catch (error) {
+    return null;
+  }
+}
+
+function findOrCreateSpreadsheet_(props, rootFolder, name) {
+  const savedId = props.getProperty(USER_PROP.SPREADSHEET_ID);
+  if (savedId) {
+    try {
+      if (!DriveApp.getFileById(savedId).isTrashed()) return SpreadsheetApp.openById(savedId);
+    } catch (error) {
+      // 見つからない：下で探し直す
+    }
+  }
+
+  const files = rootFolder.getFilesByName(name);
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.getMimeType() === MimeType.GOOGLE_SHEETS) {
+      props.setProperty(USER_PROP.SPREADSHEET_ID, file.getId());
+      return SpreadsheetApp.openById(file.getId());
+    }
+  }
+
+  const spreadsheet = SpreadsheetApp.create(name);
+  DriveApp.getFileById(spreadsheet.getId()).moveTo(rootFolder);
+  props.setProperty(USER_PROP.SPREADSHEET_ID, spreadsheet.getId());
+  return spreadsheet;
 }
 
 function getOrCreateSheet_(spreadsheet, name) {
-  let sheet = spreadsheet.getSheetByName(name);
+  const sheet = spreadsheet.getSheetByName(name);
   if (sheet) return sheet;
 
   const sheets = spreadsheet.getSheets();
@@ -121,28 +285,30 @@ function getOrCreateSheet_(spreadsheet, name) {
   return spreadsheet.insertSheet(name);
 }
 
-function ensureHeader_(sheet, expected) {
+function sameRow_(a, b) {
+  return b.every(function (value, index) { return a[index] === value; });
+}
+
+function ensureHeader_(sheet, expected, legacy) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, expected.length).setValues([expected]);
     return;
   }
-  const actual = sheet.getRange(1, 1, 1, expected.length).getValues()[0];
-  if (expected.some(function (value, index) { return actual[index] !== value; })) {
-    throw new Error('スプレッドシートの列見出しが想定と異なります：' + sheet.getName());
+  const range = sheet.getRange(1, 1, 1, expected.length);
+  const actual = range.getValues()[0];
+  if (sameRow_(actual, expected)) return;
+  if (legacy && sameRow_(actual, legacy)) {
+    range.setValues([expected]); // 旧見出し「日付」を「処方日」へ移行
+    return;
   }
+  throw new Error('スプレッドシートの列見出しが想定と異なります：' + sheet.getName());
 }
 
-function fileHasParent_(file, folderId) {
-  const parents = file.getParents();
-  while (parents.hasNext()) {
-    if (parents.next().getId() === folderId) return true;
-  }
-  return false;
-}
+/* ---------- 保存 ---------- */
 
 function saveRecord_(payload) {
   const date = String(payload.date || '');
-  if (!isValidDate_(date)) throw new Error('有効な登録日を指定してください');
+  if (!isValidDate_(date)) throw new Error('有効な処方日を指定してください');
   if (!Array.isArray(payload.photos) || payload.photos.length === 0) {
     throw new Error('写真を1枚以上追加してください');
   }
@@ -167,7 +333,7 @@ function saveRecord_(payload) {
         'image/jpeg',
         name
       );
-      const file = db.folder.createFile(blob);
+      const file = db.photoFolder.createFile(blob); // 写真フォルダに保存
       files.push(file);
       return [id, file.getId(), name, file.getUrl()];
     });
@@ -177,8 +343,10 @@ function saveRecord_(payload) {
     photoRowsWritten = true;
 
     recordRow = db.records.getLastRow() + 1;
+    // 処方日・登録日時が日付型に自動変換されないよう文字列として書き込む
+    db.records.getRange(recordRow, 2, 1, 2).setNumberFormat('@');
     db.records.getRange(recordRow, 1, 1, 3)
-      .setValues([[id, date, new Date().toISOString()]]);
+      .setValues([[id, date, formatDateTime_(new Date())]]);
     recordWritten = true;
 
     return { id: id, date: date, photoCount: photoRows.length };
@@ -220,29 +388,41 @@ function saveRecord_(payload) {
   }
 }
 
-function searchRecords_(date) {
-  if (date && !isValidDate_(date)) throw new Error('検索日が正しくありません');
-  const db = ensureDatabase_();
-  const records = readRows_(db.records, 3);
-  const photoRows = readRows_(db.photos, 4);
-  const photosById = {};
+/* ---------- 検索（処方日の開始月〜終了月） ---------- */
 
-  photoRows.forEach(function (row) {
+function searchRecords_(startMonth, endMonth) {
+  if (!isValidMonth_(startMonth) || !isValidMonth_(endMonth)) {
+    throw new Error('開始月と終了月を指定してください');
+  }
+  if (startMonth > endMonth) throw new Error('開始月は終了月以前にしてください');
+
+  // 日付は yyyy-MM-dd 形式の文字列比較で範囲判定できる
+  const from = startMonth + '-01';
+  const to = endMonth + '-31';
+
+  const db = openDatabase_();
+  const records = readRows_(db.records, 3).map(function (row) {
+    return {
+      id: String(row[0] || ''),
+      date: dateValue_(row[1]),
+      created: dateTimeValue_(row[2])
+    };
+  }).filter(function (record) {
+    return record.id && record.date >= from && record.date <= to;
+  });
+  if (!records.length) return [];
+
+  const photosById = {};
+  readRows_(db.photos, 4).forEach(function (row) {
     const id = String(row[0] || '');
     if (!id) return;
     if (!photosById[id]) photosById[id] = [];
     photosById[id].push(String(row[1] || ''));
   });
 
-  return records.map(function (row) {
-    return {
-      id: String(row[0] || ''),
-      date: dateValue_(row[1]),
-      created: dateValue_(row[2]),
-      photoIds: photosById[String(row[0] || '')] || []
-    };
-  }).filter(function (record) {
-    return record.id && (!date || record.date === date);
+  return records.map(function (record) {
+    record.photoIds = photosById[record.id] || [];
+    return record;
   }).sort(function (a, b) {
     return a.date === b.date
       ? (a.created < b.created ? 1 : -1)
@@ -252,23 +432,23 @@ function searchRecords_(date) {
 
 function getPhoto_(fileId) {
   if (!fileId) throw new Error('写真IDが指定されていません');
-  const db = ensureDatabase_();
-  const photoRows = readRows_(db.photos, 4);
-  const isRegistered = photoRows.some(function (row) {
-    return String(row[1] || '') === fileId;
-  });
-  if (!isRegistered) throw new Error('このアプリに登録されていない写真です');
+  const db = openDatabase_();
+  const lastRow = db.photos.getLastRow();
+  const found = lastRow < 2 ? null : db.photos
+    .getRange(2, 2, lastRow - 1, 1)
+    .createTextFinder(fileId)
+    .matchEntireCell(true)
+    .findNext();
+  if (!found) throw new Error('このアプリに登録されていない写真です');
 
-  const file = DriveApp.getFileById(fileId);
-  if (!fileHasParent_(file, db.folder.getId())) {
-    throw new Error('写真が保存先フォルダにありません');
-  }
-  const blob = file.getBlob();
+  const blob = DriveApp.getFileById(fileId).getBlob();
   return {
     mimeType: blob.getContentType() || 'image/jpeg',
     base64: Utilities.base64Encode(blob.getBytes())
   };
 }
+
+/* ---------- 共通 ---------- */
 
 function readRows_(sheet, columnCount) {
   const lastRow = sheet.getLastRow();
@@ -283,8 +463,20 @@ function dateValue_(value) {
   return String(value || '');
 }
 
+function dateTimeValue_(value) {
+  return value instanceof Date ? formatDateTime_(value) : String(value || '');
+}
+
+function formatDateTime_(date) {
+  return Utilities.formatDate(date, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+}
+
 function isValidDate_(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + 'T00:00:00Z');
   return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function isValidMonth_(value) {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
