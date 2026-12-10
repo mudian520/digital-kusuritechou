@@ -67,7 +67,7 @@ jobs:
             # GAS: gas/ 配下
             if echo "$changed" | grep -qE '^gas/'; then gas=true; fi
             # Pages: 画面ファイル
-            if echo "$changed" | grep -qE '^(index\.html|style\.css|privacy\.html)$'; then pages=true; fi
+            if echo "$changed" | grep -qE '^(index\.html|style\.css|privacy\.html|images/.+)$'; then pages=true; fi
             # ワークフロー自体の変更は両方を再デプロイして動作確認
             if echo "$changed" | grep -qE '^\.github/workflows/deploy\.yml$'; then gas=true; pages=true; fi
           fi
@@ -150,8 +150,12 @@ jobs:
           fi
           mkdir -p dist
           cp index.html style.css privacy.html dist/
+          cp -r images dist/
           sed -i "s|YOUR_GAS_WEB_APP_URL|${GAS_WEB_APP_URL}|" dist/index.html
           grep -q "${GAS_WEB_APP_URL}" dist/index.html
+          # style.css のキャッシュ対策（コミットごとにURLを変える）
+          sed -i "s|href=\"style.css\"|href=\"style.css?v=${GITHUB_SHA::7}\"|" dist/index.html
+          grep -q "style.css?v=${GITHUB_SHA::7}" dist/index.html
 
       - uses: actions/configure-pages@v6
 

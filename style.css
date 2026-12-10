@@ -1,4 +1,4 @@
-:root { --main:#1f8a70; --bg:#f4f7f6; --text:#222; --line:#d9e2df; }
+:root { --main:#0f62e0; --bg:#f3f6fb; --text:#222; --line:#d7e0ee; }
 * { box-sizing:border-box; }
 body { margin:0; font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--text); }
 header { background:var(--main); color:#fff; padding:14px 16px; min-height:56px; font-size:18px; font-weight:bold; display:flex; justify-content:space-between; align-items:center; }
@@ -16,6 +16,8 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .btn { flex:1; padding:14px; font-size:16px; border:0; border-radius:10px; background:var(--main); color:#fff; font-weight:bold; }
 .btn.sub { background:#fff; color:var(--main); border:1px solid var(--main); }
 .btn.full { display:block; width:100%; }
+.btn.small { padding:10px; font-size:14px; margin-top:8px; }
+.btn.danger { background:#fff; color:#c0392b; border:1px solid #c0392b; }
 .btn:disabled { opacity:.5; }
 .mt { margin-top:14px; }
 .thumbs { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:12px; }
@@ -28,8 +30,11 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:14px; }
 .card h3 { margin:0 0 2px; font-size:17px; }
 .card small { color:#777; word-break:break-all; }
-.card img { display:block; width:100%; margin-top:10px; border-radius:8px; border:1px solid var(--line); }
-.ph { margin-top:10px; padding:30px; text-align:center; color:#999; background:#eef2f1; border-radius:8px; }
+.card img { display:block; width:100%; border-radius:8px; border:1px solid var(--line); }
+.photo { margin-top:10px; }
+.ph { padding:30px; text-align:center; color:#999; background:#edf1f8; border-radius:8px; }
+.photo .msg { margin-top:8px; }
+.empty-photo { margin:10px 0 0; color:#777; font-size:14px; }
 .empty { text-align:center; color:#777; margin-top:30px; }
 .count { margin:16px 0 0; color:#555; font-size:14px; }
 #sp { margin-top:20px; text-align:center; color:#777; display:none; }

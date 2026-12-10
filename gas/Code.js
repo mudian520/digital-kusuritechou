@@ -3,7 +3,7 @@
  *
  * - doGet        : 認証後に公開ページ（GitHub Pages）を埋め込むホスト画面を返す
  * - initialize   : ログイン（セッション開始）。Drive上のフォルダとスプレッドシートを準備する
- * - runAction    : 保存・検索・写真取得（セッション有効時のみ）
+ * - runAction    : 保存・検索・写真取得・写真削除（セッション有効時のみ）
  * - logout       : セッション終了
  */
 
@@ -29,7 +29,9 @@ const PHOTO_HEADER = ['ID', 'ファイルID', 'ファイル名', 'URL'];
 function doGet(e) {
   try {
     const config = getScriptConfig_();
-    const returnUrl = parseReturnUrl_(e && e.parameter && e.parameter.return, config.PAGES_ORIGIN);
+    // 戻り先は、公開ページから渡された値を優先し、なければPAGES_URL（任意）を使う
+    const returnUrl = parseReturnUrl_(e && e.parameter && e.parameter.return, config.PAGES_ORIGIN) ||
+      config.PAGES_URL;
     if (!returnUrl) {
       throw new Error('公開ページの「Googleアカウントで接続」ボタンから開いてください');
     }
@@ -41,6 +43,7 @@ function doGet(e) {
     template.styleUrl = returnUrl + 'style.css';
     return template.evaluate()
       .setTitle('電子お薬手帳')
+      .setFaviconUrl(returnUrl + 'images/favicon-32.png')
       .addMetaTag('viewport', 'width=device-width, initial-scale=1');
   } catch (error) {
     return HtmlService.createHtmlOutput(
@@ -123,6 +126,8 @@ function runAction(action, payload) {
       return searchRecords_(String(payload.startMonth || ''), String(payload.endMonth || ''));
     case 'getPhoto':
       return getPhoto_(String(payload.fileId || ''));
+    case 'deletePhoto':
+      return withUserLock_(function () { return deletePhoto_(String(payload.fileId || '')); });
     default:
       throw new Error('未対応の操作です');
   }
@@ -151,6 +156,13 @@ function getScriptConfig_() {
   const pagesOrigin = 'https://' + originMatch[1].toLowerCase() +
     (originMatch[2] && originMatch[2] !== ':443' ? originMatch[2] : '');
 
+  // 任意：公開ページのURL（末尾は/）。設定すると、GASのURLを直接開いても（ブックマークなど）使える
+  const pagesUrlValue = (properties.getProperty('PAGES_URL') || '').trim();
+  const pagesUrl = pagesUrlValue ? parseReturnUrl_(pagesUrlValue, pagesOrigin) : '';
+  if (pagesUrlValue && !pagesUrl) {
+    throw new Error('スクリプトプロパティPAGES_URLは、PAGES_ORIGIN配下で末尾が/のURLにしてください');
+  }
+
   const maxImageSide = Number(requiredProperty_(properties, 'MAX_IMAGE_SIDE'));
   if (!Number.isInteger(maxImageSide) || maxImageSide < 1 || maxImageSide > 4096) {
     throw new Error('スクリプトプロパティMAX_IMAGE_SIDEは1〜4096の整数にしてください');
@@ -164,6 +176,7 @@ function getScriptConfig_() {
 
   return {
     PAGES_ORIGIN: pagesOrigin,
+    PAGES_URL: pagesUrl,
     FOLDER_NAME: requiredProperty_(properties, 'FOLDER_NAME'),
     PHOTO_FOLDER_NAME: photoFolderName || DEFAULT_PHOTO_FOLDER_NAME,
     SPREADSHEET_NAME: requiredProperty_(properties, 'SPREADSHEET_NAME'),
@@ -433,13 +446,7 @@ function searchRecords_(startMonth, endMonth) {
 function getPhoto_(fileId) {
   if (!fileId) throw new Error('写真IDが指定されていません');
   const db = openDatabase_();
-  const lastRow = db.photos.getLastRow();
-  const found = lastRow < 2 ? null : db.photos
-    .getRange(2, 2, lastRow - 1, 1)
-    .createTextFinder(fileId)
-    .matchEntireCell(true)
-    .findNext();
-  if (!found) throw new Error('このアプリに登録されていない写真です');
+  if (!findRow_(db.photos, 2, fileId)) throw new Error('このアプリに登録されていない写真です');
 
   const blob = DriveApp.getFileById(fileId).getBlob();
   return {
@@ -448,12 +455,57 @@ function getPhoto_(fileId) {
   };
 }
 
+/* ---------- 写真の削除 ---------- */
+
+/**
+ * 写真を1枚削除する（Driveではごみ箱へ移動）。
+ * その処方日の最後の1枚だった場合は、記録（recordsの行）も削除する。
+ */
+function deletePhoto_(fileId) {
+  if (!fileId) throw new Error('写真IDが指定されていません');
+  const db = openDatabase_();
+  const photoRow = findRow_(db.photos, 2, fileId);
+  if (!photoRow) throw new Error('このアプリに登録されていない写真です');
+  const recordId = String(db.photos.getRange(photoRow, 1).getValue());
+
+  // 先にDriveの写真をごみ箱へ。失敗したらシートは変えず、再実行できる順序にしている
+  let file = null;
+  try {
+    file = DriveApp.getFileById(fileId);
+  } catch (error) {
+    file = null; // すでに完全削除されている・アクセスできない場合は、シートの行だけ削除する
+  }
+  if (file && !file.isTrashed()) file.setTrashed(true);
+
+  db.photos.deleteRow(photoRow);
+
+  let recordDeleted = false;
+  if (!findRow_(db.photos, 1, recordId)) {
+    const recordRow = findRow_(db.records, 1, recordId);
+    if (recordRow) db.records.deleteRow(recordRow);
+    recordDeleted = true;
+  }
+  return { recordId: recordId, recordDeleted: recordDeleted };
+}
+
 /* ---------- 共通 ---------- */
 
 function readRows_(sheet, columnCount) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
   return sheet.getRange(2, 1, lastRow - 1, columnCount).getValues();
+}
+
+/** 指定列（1始まり）で値が完全一致する行番号を返す。見つからなければ0（ヘッダー行は対象外） */
+function findRow_(sheet, column, text) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const found = sheet.getRange(2, column, lastRow - 1, 1)
+    .createTextFinder(text)
+    .matchEntireCell(true)
+    .matchCase(true)
+    .findNext();
+  return found ? found.getRow() : 0;
 }
 
 function dateValue_(value) {
