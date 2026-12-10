@@ -40,6 +40,9 @@
     <input type="file" id="lib" accept="image/*" multiple hidden>
     <div class="thumbs" id="thumbs"></div>
 
+    <label for="memo">メモ（任意）</label>
+    <textarea id="memo" maxlength="500" rows="3" placeholder="例：病院名、症状、薬の注意点など"></textarea>
+
     <button class="btn full mt" id="saveBtn" type="button" onclick="save()">保存する</button>
     <div class="msg" id="regMsg"></div>
   </section>
@@ -230,7 +233,7 @@ function lock(message, keepPending) {
   pendingCalls.forEach(call => { clearTimeout(call.timer); call.reject(new Error('接続が終了しました')); });
   pendingCalls.clear();
   resetResults();
-  if (!keepPending) { clearPending(); hideMsg('regMsg'); }
+  if (!keepPending) { clearPending(); $('memo').value = ''; hideMsg('regMsg'); }
   $('nav').style.display = 'none';
   $('logoutBtn').style.display = 'none';
   ['reg', 'ref'].forEach(n => $(n).classList.remove('active'));
@@ -308,9 +311,10 @@ async function save() {
   try {
     const photos = [];
     for (const photo of pending) photos.push({ base64: await blobToBase64(photo.blob) });
-    const result = await gasCall('save', { date: date, photos: photos }, 120000);
+    const result = await gasCall('save', { date: date, memo: $('memo').value, photos: photos }, 120000);
     msg('regMsg', '保存しました（ID: ' + result.id + ' / ' + result.photoCount + '枚）', true);
     clearPending();
+    $('memo').value = '';
     resetResults(); // 古い検索結果は破棄
   } catch (e) {
     msg('regMsg', '保存に失敗しました：' + e.message, false);
@@ -404,6 +408,10 @@ function render(list) {
     const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
     const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
     card.append(h, s);
+    if (r.memo) {
+      const m = document.createElement('p'); m.className = 'memo'; m.textContent = r.memo;
+      card.append(m);
+    }
     if (!r.photoIds.length) {
       const none = document.createElement('p'); none.className = 'empty-photo';
       none.textContent = '写真はありません';
