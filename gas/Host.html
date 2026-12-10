@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <!-- 画面の見た目は公開ページと同じstyle.cssを読み込んで揃える -->
+  <link rel="stylesheet" href="<?= styleUrl ?>">
+  <style>
+    [hidden] { display: none !important; }
+    .link-btn { display: block; text-align: center; text-decoration: none; }
+    #app { position: fixed; top: 0; left: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
+  </style>
+</head>
+<body>
+  <header><span>💊 電子お薬手帳</span></header>
+  <main>
+    <section id="login" class="active">
+      <p id="statusText">Googleアカウントに接続しています…</p>
+      <button class="btn full" id="retry" hidden>もう一度接続する</button>
+      <a class="btn full link-btn" id="back" hidden>最初の画面に戻る</a>
+      <div class="msg" id="msg"></div>
+    </section>
+  </main>
+
+  <script>
+    const CONFIG = <?!= hostConfigJson ?>;
+    const ACTIONS = ['save', 'search', 'getPhoto'];
+    const $ = function (id) { return document.getElementById(id); };
+    let appConfig = null;
+    let frame = null;
+
+    function showStatus(text, isError) {
+      $('statusText').textContent = text;
+      const msgBox = $('msg');
+      msgBox.textContent = '';
+      msgBox.className = 'msg';
+      if (isError) {
+        msgBox.textContent = isError;
+        msgBox.className = 'msg ng';
+      }
+    }
+    function errorText(error) {
+      return error && error.message ? error.message : String(error);
+    }
+    function reply(message) {
+      if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, CONFIG.pagesOrigin);
+    }
+
+    /* ---------- 接続（認証済みの状態でサーバー側のセッションを開始） ---------- */
+    function connect() {
+      $('retry').hidden = true;
+      if (!frame) showStatus('Google Driveとスプレッドシートを準備しています…');
+      google.script.run
+        .withSuccessHandler(onConnected)
+        .withFailureHandler(onConnectError)
+        .initialize();
+    }
+    function onConnected(config) {
+      appConfig = config;
+      if (frame) return reply({ type: 'init', config: appConfig });
+      openApp();
+    }
+    function onConnectError(error) {
+      if (frame) return reply({ type: 'init-error', error: errorText(error) });
+      showStatus('接続に失敗しました。', errorText(error));
+      $('retry').hidden = false;
+    }
+
+    /* ---------- 公開ページ（アプリ画面）を表示 ---------- */
+    function openApp() {
+      frame = document.createElement('iframe');
+      frame.id = 'app';
+      frame.title = '電子お薬手帳';
+      frame.src = CONFIG.returnUrl;
+      document.body.appendChild(frame);
+      document.querySelector('header').hidden = true;
+      document.querySelector('main').hidden = true;
+    }
+
+    /* ---------- ログアウト ---------- */
+    function showLoggedOut() {
+      if (frame) { frame.remove(); frame = null; }
+      appConfig = null;
+      document.querySelector('header').hidden = false;
+      document.querySelector('main').hidden = false;
+      showStatus('ログアウトしました。');
+      $('back').href = CONFIG.returnUrl;
+      $('back').hidden = false;
+    }
+    function logout() {
+      google.script.run
+        .withSuccessHandler(showLoggedOut)
+        .withFailureHandler(showLoggedOut)
+        .logout();
+    }
+
+    /* ---------- 公開ページからの要求を処理 ---------- */
+    function handleRequest(data) {
+      if (typeof data.id !== 'string' || ACTIONS.indexOf(data.action) < 0) return;
+      google.script.run
+        .withSuccessHandler(function (result) {
+          reply({ type: 'response', id: data.id, ok: true, result: result });
+        })
+        .withFailureHandler(function (error) {
+          reply({ type: 'response', id: data.id, ok: false, error: errorText(error) });
+        })
+        .runAction(data.action, data.payload || {});
+    }
+
+    window.addEventListener('message', function (event) {
+      // 自分が埋め込んだ公開ページ（PAGES_ORIGIN）からのメッセージだけ処理する
+      if (!frame || event.source !== frame.contentWindow || event.origin !== CONFIG.pagesOrigin) return;
+      const data = event.data || {};
+      if (data.type === 'child-ready') {
+        if (appConfig) reply({ type: 'init', config: appConfig });
+      } else if (data.type === 'reconnect') {
+        connect();
+      } else if (data.type === 'logout') {
+        logout();
+      } else if (data.type === 'request') {
+        handleRequest(data);
+      }
+    });
+
+    $('retry').addEventListener('click', connect);
+    connect();
+  </script>
+</body>
+</html>
