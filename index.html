@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>電子お薬手帳</title>
+<link rel="icon" type="image/png" sizes="32x32" href="images/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="images/icon-192.png">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -64,7 +67,7 @@
 <footer><a href="privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a></footer>
 
 <!-- 検索結果の上下移動 -->
-<div class="fab" id="fab">
+<div class="fab" id="fab" hidden>
   <button type="button" aria-label="先頭へ移動" onclick="scrollToEdge('top')">▲</button>
   <button type="button" aria-label="末尾へ移動" onclick="scrollToEdge('bottom')">▼</button>
 </div>
@@ -391,13 +394,7 @@ function pumpPhotos() {
 
 function render(list) {
   const res = $('results');
-  if (!list.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = '該当するデータはありません';
-    res.replaceChildren(empty);
-    return updateFab();
-  }
+  if (!list.length) return showEmpty();
   $('count').textContent = list.length + '件';
   $('count').hidden = false;
   list.forEach(r => {
@@ -405,11 +402,23 @@ function render(list) {
     const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
     const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
     card.append(h, s);
+    if (!r.photoIds.length) {
+      const none = document.createElement('p'); none.className = 'empty-photo';
+      none.textContent = '写真はありません';
+      card.append(none);
+    }
     r.photoIds.forEach(fid => {
+      const wrap = document.createElement('div'); wrap.className = 'photo';
       const ph = document.createElement('div'); ph.className = 'ph';
       ph.textContent = '写真を読み込み中…';
       ph.dataset.fileId = fid;
-      card.append(ph);
+      // 読み込みに失敗した写真も削除できるよう、すべての写真に削除ボタンを付ける
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'btn small danger full'; del.textContent = 'この写真を削除';
+      del.onclick = () => deletePhoto(card, wrap, fid);
+      const err = document.createElement('div'); err.className = 'msg';
+      wrap.append(ph, del, err);
+      card.append(wrap);
     });
     res.append(card);
     card.querySelectorAll('.ph').forEach(ph => {
@@ -421,9 +430,46 @@ function render(list) {
   updateFab();
 }
 
+/* ---------- 保存済み写真の削除 ---------- */
+async function deletePhoto(card, wrap, fileId) {
+  const isLast = card.querySelectorAll('.photo').length <= 1;
+  const question = isLast
+    ? '最後の1枚です。削除すると、この処方日の記録（ID）も削除されます。\nGoogleドライブのごみ箱へ移動します。削除しますか？'
+    : 'この写真を削除しますか？\nGoogleドライブのごみ箱へ移動します。';
+  if (!confirm(question)) return;
+
+  const btn = wrap.querySelector('button'), err = wrap.querySelector('.msg');
+  btn.disabled = true; btn.textContent = '削除中…'; err.className = 'msg';
+  try {
+    const result = await gasCall('deletePhoto', { fileId: fileId });
+    wrap.remove();
+    if (result.recordDeleted) card.remove();
+    refreshResultSummary();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'この写真を削除';
+    err.textContent = '削除に失敗しました：' + e.message; err.className = 'msg ng';
+  }
+}
+/* 件数表示と空表示を、現在の検索結果に合わせる */
+function refreshResultSummary() {
+  const cards = $('results').querySelectorAll('.card').length;
+  if (!cards) return showEmpty();
+  $('count').textContent = cards + '件';
+  updateFab();
+}
+function showEmpty() {
+  const empty = document.createElement('div');
+  empty.className = 'empty';
+  empty.textContent = '該当するデータはありません';
+  $('count').hidden = true;
+  $('results').replaceChildren(empty);
+  updateFab();
+}
+
 /* ---------- 検索結果の上下移動ボタン ---------- */
 function updateFab() {
   const visible = $('ref').classList.contains('active') && $('results').querySelector('.card') !== null;
+  $('fab').hidden = !visible; // CSSが古くても隠れるよう、hidden属性も併用
   $('fab').classList.toggle('show', visible);
 }
 function scrollToEdge(edge) {
