@@ -11,6 +11,7 @@
    - `PAGES_ORIGIN`：公開するGitHub Pagesのオリジン（例：`https://<GitHubユーザー名>.github.io`。リポジトリ名のパスは含めない）
    - `FOLDER_NAME`：`お薬手帳`
    - `PHOTO_FOLDER_NAME`（任意）：写真フォルダ名。未設定なら`写真`（`FOLDER_NAME`の中に作成）
+   - `PAGES_URL`（任意）：公開ページのURL（`PAGES_ORIGIN`配下・末尾`/`）。設定すると、表示中のGASのURLをブックマークやホーム画面に追加しても開けます
    - `SPREADSHEET_NAME`：`お薬手帳DB`
    - `MAX_IMAGE_SIDE`：`1600`（画像の最大辺。1〜4096）
    - `JPEG_QUALITY`：`0.85`（JPEG品質。0より大きく1以下）
@@ -57,6 +58,8 @@ GASの`DriveApp`が要求するDrive権限は`drive.file`より広く、利用�
     - `お薬手帳DB`スプレッドシート
       - `records`：ID / 処方日 / 登録日時
       - `photos`：ID / ファイルID / ファイル名 / URL（IDで紐付け）
+- 写真は参照画面の「この写真を削除」で削除できます。写真はDriveのごみ箱へ移動し、シートの行も削除します。記録の最後の1枚を削除すると、その記録（ID）も削除します
+- アイコンは`images/`（`favicon-32.png`、`icon-192.png`、`apple-touch-icon.png`）です
 - フォルダ・スプレッドシートのIDと最終操作時刻は、利用者ごとのApps Scriptユーザープロパティ（`ROOT_FOLDER_ID`、`PHOTO_FOLDER_ID`、`SPREADSHEET_ID`、`SESSION_AT`）に保存します。フォルダやシートを削除すると、次回の接続時に作り直してIDを更新します
 - 以前の版で作った`records`シートの見出し`日付`は、接続時に自動で`処方日`へ変更されます。以前に保存した写真（`お薬手帳`フォルダ直下）もそのまま表示できます
 - スマートフォンではブラウザーの「ホーム画面に追加」でアプリのように使えます
