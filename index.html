@@ -42,6 +42,7 @@
 
     <label for="memo">メモ（任意）</label>
     <textarea id="memo" maxlength="500" rows="3" placeholder="例：病院名、症状、薬の注意点など"></textarea>
+    <div class="counter" id="memoCount" aria-live="off">0 / 500</div>
 
     <button class="btn full mt" id="saveBtn" type="button" onclick="save()">保存する</button>
     <div class="msg" id="regMsg"></div>
@@ -246,7 +247,7 @@ function lock(message, keepPending, ok) {
   clearTimeout(idleTimer);
   closeModal(false); // 確認ダイアログが開いていれば閉じる（操作は中止）
   resetResults();
-  if (!keepPending) { clearPending(); $('memo').value = ''; hideMsg('regMsg'); }
+  if (!keepPending) { clearPending(); clearMemo(); hideMsg('regMsg'); }
   $('nav').style.display = 'none';
   $('logoutBtn').style.display = 'none';
   ['reg', 'ref'].forEach(n => $(n).classList.remove('active'));
@@ -258,6 +259,17 @@ function lock(message, keepPending, ok) {
 function logout() {
   lock('ログアウトしました。', false, true);
 }
+
+/* ---------- メモの文字数表示（入力するたびに更新） ---------- */
+function updateMemoCount() {
+  const memo = $('memo'), count = $('memoCount');
+  const length = memo.value.length, max = memo.maxLength;
+  count.textContent = length + ' / ' + max;
+  count.classList.toggle('near', length >= max * 0.9 && length < max); // 9割を超えたら注意
+  count.classList.toggle('full', length >= max);                        // 上限に達した
+}
+function clearMemo() { $('memo').value = ''; updateMemoCount(); }
+$('memo').addEventListener('input', updateMemoCount);
 
 /* ---------- 画像取り込み ---------- */
 function loadImage(file) {
@@ -327,7 +339,7 @@ async function save() {
     }));
     msg('regMsg', '保存しました（ID: ' + result.id + ' / ' + result.photoCount + '枚）', true);
     clearPending();
-    $('memo').value = '';
+    clearMemo();
     resetResults(); // 古い検索結果は破棄
   } catch (e) {
     msg('regMsg', '保存に失敗しました：' + e.message, false);
