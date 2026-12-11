@@ -393,7 +393,10 @@ function saveRecord_(payload) {
   }
 
   const db = ensureDatabase_();
-  const id = 'YKT-' + date.replace(/-/g, '') + '-' + Utilities.getUuid();
+  // ID：YKT-＋登録日時（yyyyMMddHHmmss）＋ランダム英数字（UUID）。例：YKT-20261211183205-xxxxxxxx-...
+  const registeredAt = new Date();
+  const id = 'YKT-' + Utilities.formatDate(registeredAt, Session.getScriptTimeZone(), 'yyyyMMddHHmmss') +
+    '-' + Utilities.getUuid();
   const files = [];
   const photoWidth = maxColumn_(db.photoCols);
   const recordWidth = maxColumn_(db.recordCols);
@@ -429,7 +432,7 @@ function saveRecord_(payload) {
       db.records.getRange(recordRow, db.recordCols[key]).setNumberFormat('@');
     });
     db.records.getRange(recordRow, 1, 1, recordWidth).setValues([buildRow_(db.recordCols, {
-      id: id, date: date, created: formatDateTime_(new Date()), memo: memo
+      id: id, date: date, created: formatDateTime_(registeredAt), memo: memo
     })]);
     recordWritten = true;
 
