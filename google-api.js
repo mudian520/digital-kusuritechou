@@ -303,16 +303,19 @@
       return request('POST', SHEETS + '/' + spreadsheetId + '/values/' + encodeURIComponent(range) + ':clear', { json: {} });
     }
 
-    function deleteRow(db, title, rowNumber) {
-      return request('POST', SHEETS + '/' + db.spreadsheetId + ':batchUpdate', {
-        json: {
-          requests: [{
-            deleteDimension: {
-              range: { sheetId: db.sheetIds[title], dimension: 'ROWS', startIndex: rowNumber - 1, endIndex: rowNumber }
-            }
-          }]
-        }
+    /**
+     * 行をまとめて削除する（1回のリクエストなので、すべて削除されるか、何も削除されないかのどちらか）。
+     * rows: [{title, row}]（rowは1始まりの行番号）。行番号がずれないよう、下の行から削除する
+     */
+    function deleteRows(db, rows) {
+      const requests = rows.slice().sort(function (a, b) { return b.row - a.row; }).map(function (item) {
+        return {
+          deleteDimension: {
+            range: { sheetId: db.sheetIds[item.title], dimension: 'ROWS', startIndex: item.row - 1, endIndex: item.row }
+          }
+        };
       });
+      return request('POST', SHEETS + '/' + db.spreadsheetId + ':batchUpdate', { json: { requests: requests } });
     }
 
     /* ----- 保存 ----- */
@@ -480,7 +483,7 @@
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 404)) throw error; // すでに無い場合は行だけ削除する
       }
-      await deleteRow(db, PHOTOS, index + 2); // 1行目は見出し、行番号は1始まり
+      const rowsToDelete = [{ title: PHOTOS, row: index + 2 }]; // 1行目は見出し、行番号は1始まり
 
       let recordDeleted = false;
       const remaining = photos.rows.filter(function (row, i) {
@@ -489,13 +492,53 @@
       if (!remaining.length) {
         const records = await readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false);
         const recordIndex = rowIndexOf(records.rows, records.cols.id, recordId);
-        if (recordIndex >= 0) await deleteRow(db, RECORDS, recordIndex + 2);
+        if (recordIndex >= 0) rowsToDelete.push({ title: RECORDS, row: recordIndex + 2 });
         recordDeleted = true;
       }
+      await deleteRows(db, rowsToDelete);
       return { recordId: recordId, recordDeleted: recordDeleted };
     }
 
-    return { ensureDatabase: ensureDatabase, save: save, search: search, getPhoto: getPhoto, deletePhoto: deletePhoto };
+    /**
+     * 記録（処方日）を丸ごと削除する。写真はDriveのごみ箱へ移動し、photosの行とrecordsの行を削除する。
+     * ごみ箱への移動が1枚でも失敗したら、シートは変えない（再実行できる）。
+     */
+    async function deleteRecord(recordId) {
+      if (!recordId) throw new Error('記録IDが指定されていません');
+      const db = await ensureDatabase();
+      const tables = await Promise.all([
+        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
+        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
+      ]);
+      const recordIndex = rowIndexOf(tables[0].rows, tables[0].cols.id, recordId);
+      if (recordIndex < 0) throw new Error('このアプリに登録されていない記録です');
+
+      const pc = tables[1].cols;
+      const photoRows = [];
+      tables[1].rows.forEach(function (row, index) {
+        if (cellText(row[pc.id - 1]) === recordId) {
+          photoRows.push({ fileId: cellText(row[pc.fileId - 1]), row: index + 2 });
+        }
+      });
+
+      for (const photo of photoRows) {
+        if (!photo.fileId) continue;
+        try {
+          await trash(photo.fileId);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error; // すでに無い場合は行だけ削除する
+        }
+      }
+      await deleteRows(db, photoRows.map(function (photo) {
+        return { title: PHOTOS, row: photo.row };
+      }).concat([{ title: RECORDS, row: recordIndex + 2 }]));
+      return { recordId: recordId, photoCount: photoRows.length };
+    }
+
+    return {
+      ensureDatabase: ensureDatabase, save: save, search: search,
+      getPhoto: getPhoto, deletePhoto: deletePhoto, deleteRecord: deleteRecord
+    };
   }
 
   const api = {
