@@ -438,13 +438,23 @@ function render(list) {
   list.forEach(r => {
     const card = document.createElement('div'); card.className = 'card';
     card.dataset.id = r.id; card.dataset.date = r.date; card.dataset.created = r.created || '';
+    // 見出し：左に処方日・ID・登録日時、右上に記録の削除ボタン
+    const head = document.createElement('div'); head.className = 'card-head';
+    const title = document.createElement('div'); title.className = 'card-title';
     const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
     const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
-    card.append(h, s);
+    title.append(h, s);
     if (r.created) {
       const c = document.createElement('small'); c.className = 'created'; c.textContent = '登録日時：' + r.created;
-      card.append(c);
+      title.append(c);
     }
+    const delRecord = document.createElement('button');
+    delRecord.type = 'button'; delRecord.className = 'btn small danger card-del'; delRecord.textContent = '削除';
+    delRecord.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を削除');
+    delRecord.onclick = () => deleteRecord(card, delRecord);
+    head.append(title, delRecord);
+    const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
+    card.append(head, recordErr);
     if (r.memo) {
       const m = document.createElement('p'); m.className = 'memo'; m.textContent = r.memo;
       card.append(m);
@@ -537,9 +547,10 @@ async function deletePhoto(card, wrap, fileId) {
     okText: '削除する',
     danger: true
   });
-  if (!confirmed) return;
+  if (!confirmed || card.dataset.busy) return;
 
   const btn = wrap.querySelector('button'), err = wrap.querySelector('.msg');
+  card.dataset.busy = '1';
   btn.disabled = true; btn.textContent = '削除中…'; err.className = 'msg';
   try {
     const result = await call(b => b.deletePhoto(fileId));
@@ -550,6 +561,40 @@ async function deletePhoto(card, wrap, fileId) {
   } catch (e) {
     btn.disabled = false; btn.textContent = 'この写真を削除';
     err.textContent = '削除に失敗しました：' + e.message; err.className = 'msg ng';
+  } finally {
+    delete card.dataset.busy;
+  }
+}
+
+/* 記録（処方日）を丸ごと削除。写真はDriveのごみ箱へ移動し、シートの行も削除する */
+async function deleteRecord(card, btn) {
+  const photoCount = card.querySelectorAll('.photo').length;
+  const confirmed = await askConfirm({
+    title: '記録の削除',
+    message: '処方日 ' + card.dataset.date + ' の記録を削除します。\n' +
+      '写真' + photoCount + '枚' + (card.querySelector('.memo') ? 'とメモ' : '') + 'も削除されます。\n' +
+      '写真はGoogleドライブのごみ箱へ移動します。記録（スプレッドシートの行）は元に戻せません。',
+    okText: '削除する',
+    danger: true
+  });
+  if (!confirmed || card.dataset.busy) return;
+
+  const err = card.querySelector('.card-msg');
+  const buttons = Array.from(card.querySelectorAll('button')).filter(b => !b.disabled);
+  card.dataset.busy = '1';
+  buttons.forEach(b => { b.disabled = true; });
+  btn.textContent = '削除中…'; err.className = 'msg card-msg';
+  try {
+    await call(b => b.deleteRecord(card.dataset.id));
+    releasePhotoUrls(Array.from(card.querySelectorAll('img'), im => im.src));
+    card.remove();
+    refreshResultSummary();
+  } catch (e) {
+    buttons.forEach(b => { b.disabled = false; });
+    btn.textContent = '削除';
+    err.textContent = '削除に失敗しました：' + e.message; err.className = 'msg card-msg ng';
+  } finally {
+    delete card.dataset.busy;
   }
 }
 /* 件数表示と空表示を、現在の検索結果に合わせる */
