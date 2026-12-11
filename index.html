@@ -96,22 +96,23 @@
   <button type="button" aria-label="末尾へ移動" onclick="scrollToEdge('bottom')">▼</button>
 </div>
 
+<script src="google-api.js"></script>
+<!-- Google Identity Services（ログイン）。読み込み完了を待たなくても、ボタン押下時に確認する -->
+<script async defer src="https://accounts.google.com/gsi/client"></script>
 <script>
-/* GAS WebアプリURLはGitHub Actionsでデプロイ時に設定 */
-const GAS_WEB_APP_URL = 'YOUR_GAS_WEB_APP_URL';
+/* OAuthクライアントID（公開しても問題ない値）。GitHub Actionsでデプロイ時に設定 */
+const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID';
+/* このアプリが作成したファイル・フォルダだけを扱う権限 */
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const MAX_SIDE = 1600, QUALITY = 0.85;   // 写真の最大辺(px)・JPEG品質
+const SESSION_MS = 30 * 60 * 1000;       // 無操作がこの時間続いたら接続を終了
 
-/* GASの画面（認証後）の中に埋め込まれているか */
-const EMBEDDED = window.parent !== window;
-
-let MAX_SIDE = null, QUALITY = null, sessionMs = 30 * 60 * 1000;
-let hostOrigin = null;
+let accessToken = null, tokenExpiresAt = 0, tokenClient = null, backend = null;
 let backendReady = false;
 let pending = [];
 let searchGeneration = 0;
 let lastActivity = Date.now();
 let idleTimer = null;
-let hostWaitTimer = null;
-const pendingCalls = new Map();
 
 /* ---------- 共通 ---------- */
 const $ = id => document.getElementById(id);
@@ -133,48 +134,68 @@ function show(name) {
   updateFab();
 }
 
-/* ---------- 接続（認証はGAS側の画面で行い、完了後にこの画面が表示される） ---------- */
-function isAppsScriptOrigin(origin) {
-  try {
-    const url = new URL(origin);
-    return url.protocol === 'https:' &&
-      (url.hostname === 'script.google.com' || url.hostname.endsWith('script.googleusercontent.com'));
-  } catch (e) {
-    return false;
-  }
+/* ---------- 接続（Googleのログイン画面はポップアップで開き、このページのURLは変わらない） ---------- */
+function getToken() {
+  if (!accessToken || Date.now() >= tokenExpiresAt - 30000) throw new KusuriApi.SessionExpiredError();
+  return accessToken;
 }
 
 function connectGoogle() {
   hideMsg('loginMsg');
-  if (EMBEDDED && hostOrigin) {
-    // GAS画面の中：再接続を依頼する
-    $('connectBtn').disabled = true;
-    msg('loginMsg', '接続しています…', true);
-    return window.parent.postMessage({ type: 'reconnect' }, hostOrigin);
+  if (!/^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$/.test(GOOGLE_CLIENT_ID)) {
+    return msg('loginMsg', 'GOOGLE_CLIENT_IDが設定されていません。公開設定を確認してください。', false);
   }
-  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(GAS_WEB_APP_URL)) {
-    return msg('loginMsg', 'GAS_WEB_APP_URLが設定されていません。公開設定を確認してください。', false);
+  if (!(window.google && google.accounts && google.accounts.oauth2)) {
+    return msg('loginMsg', 'Google認証を読み込み中です。少し待ってから、もう一度押してください。', false);
   }
-  // 同じ画面でGAS（Google認証）へ移動。認証が終わると自動でアプリ画面が表示される
-  const url = new URL(GAS_WEB_APP_URL);
-  url.searchParams.set('return', new URL('./', location.href).href);
-  const target = EMBEDDED ? window.top : window;
-  try { target.location.href = url.href; }
-  catch (e) { msg('loginMsg', '接続画面を開けませんでした。ブラウザーで公開ページを直接開き直してください。', false); }
+  if (!tokenClient) {
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: GOOGLE_CLIENT_ID, scope: SCOPE, callback: onToken, error_callback: onTokenError
+    });
+  }
+  $('connectBtn').disabled = true;
+  tokenClient.requestAccessToken({ prompt: '' });
 }
 
-function handleInit(config) {
-  if (!config || !Number.isInteger(config.maxSide) || config.maxSide < 1 || config.maxSide > 4096 ||
-      typeof config.quality !== 'number' || config.quality <= 0 || config.quality > 1 ||
-      !Number.isFinite(config.sessionMs) || config.sessionMs < 60000) {
+function onTokenError(error) {
+  $('connectBtn').disabled = false;
+  const type = error && error.type;
+  msg('loginMsg', type === 'popup_closed' ? '認証画面が閉じられました。もう一度接続してください。'
+    : type === 'popup_failed_to_open' ? '認証画面を開けませんでした。ポップアップを許可して、もう一度接続してください。'
+    : '接続に失敗しました。もう一度お試しください。', false);
+}
+
+async function onToken(response) {
+  if (response.error) {
     $('connectBtn').disabled = false;
-    return msg('loginMsg', 'GASのスクリプトプロパティ設定を確認してください', false);
+    return msg('loginMsg', '接続に失敗しました：' + (response.error_description || response.error), false);
   }
-  MAX_SIDE = config.maxSide;
-  QUALITY = config.quality;
-  sessionMs = config.sessionMs;
+  if (!google.accounts.oauth2.hasGrantedAllScopes(response, SCOPE)) {
+    $('connectBtn').disabled = false;
+    return msg('loginMsg', 'Googleドライブへのアクセスを許可してください（このアプリが作成したファイルだけを扱います）', false);
+  }
+  accessToken = response.access_token;
+  tokenExpiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
+  const sessionBackend = KusuriApi.createBackend({
+    fetch: window.fetch.bind(window),
+    getToken: getToken,
+    now: () => new Date(),
+    uuid: () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
+  });
+  msg('loginMsg', '接続しています…', true);
+  try {
+    await sessionBackend.ensureDatabase(); // フォルダ・スプレッドシートの準備
+  } catch (e) {
+    accessToken = null;
+    $('connectBtn').disabled = false;
+    return msg('loginMsg', '接続に失敗しました：' + e.message, false);
+  }
+  backend = sessionBackend;
+  startSession();
+}
+
+function startSession() {
   backendReady = true;
-  clearTimeout(hostWaitTimer);
   hideMsg('loginMsg');
   $('login').classList.remove('active');
   $('nav').style.display = 'flex';
@@ -185,58 +206,30 @@ function handleInit(config) {
   show('reg');
 }
 
-window.addEventListener('message', event => {
-  // 親（GASの画面）からのメッセージだけ受け付ける
-  if (!EMBEDDED || event.source !== window.parent || !isAppsScriptOrigin(event.origin)) return;
-  const data = event.data || {};
-  if (data.type === 'init' || data.type === 'init-error') {
-    hostOrigin = event.origin;
-    $('connectBtn').disabled = false;
-    if (data.type === 'init') return handleInit(data.config);
-    return msg('loginMsg', '接続に失敗しました：' + data.error, false);
-  }
-  if (event.origin !== hostOrigin) return;
-  if (data.type === 'response') {
-    const call = pendingCalls.get(data.id);
-    if (!call) return;
-    clearTimeout(call.timer);
-    pendingCalls.delete(data.id);
-    if (data.ok) call.resolve(data.result);
-    else call.reject(new Error(data.error || 'GAS処理に失敗しました'));
-  }
-});
-
-function gasCall(action, payload, timeoutMs) {
-  if (!backendReady || !hostOrigin) {
-    return Promise.reject(new Error('Googleアカウントに接続してください'));
-  }
-  const id = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingCalls.delete(id);
-      reject(new Error('GASから応答がありません。時間をおいて再試行してください'));
-    }, timeoutMs || 60000);
-    pendingCalls.set(id, { resolve: resolve, reject: reject, timer: timer });
-    window.parent.postMessage({ type: 'request', id: id, action: action, payload: payload || {} }, hostOrigin);
-  }).catch(error => {
-    if (String(error.message).includes('SESSION_EXPIRED')) {
-      lock('セッションがタイムアウトしました。もう一度接続してください。', true);
-      throw new Error('セッションがタイムアウトしました');
+/* Google呼び出しの共通入口。トークン切れ（Google側の1時間の期限を含む）は接続画面に戻す */
+async function call(fn) {
+  if (!backendReady) throw new Error('Googleアカウントに接続してください');
+  try {
+    return await fn(backend);
+  } catch (e) {
+    if (e instanceof KusuriApi.SessionExpiredError) {
+      lock('接続の有効期限が切れました。もう一度接続してください。', true);
+      throw new Error('接続の有効期限が切れました');
     }
-    throw error;
-  });
+    throw e;
+  }
 }
 
 /* ---------- セッションタイムアウト（無操作30分）とログアウト ---------- */
 function markActivity() { lastActivity = Date.now(); }
 function scheduleIdleCheck() {
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(checkIdle, Math.max(1000, sessionMs - (Date.now() - lastActivity)));
+  idleTimer = setTimeout(checkIdle, Math.max(1000, SESSION_MS - (Date.now() - lastActivity)));
 }
 function checkIdle() {
   if (!backendReady) return;
-  if (Date.now() - lastActivity >= sessionMs) {
-    lock(Math.round(sessionMs / 60000) + '分間操作がなかったため、接続を終了しました。もう一度接続してください。', false);
+  if (Date.now() - lastActivity >= SESSION_MS) {
+    lock(Math.round(SESSION_MS / 60000) + '分間操作がなかったため、接続を終了しました。もう一度接続してください。', false);
   } else {
     scheduleIdleCheck();
   }
@@ -245,12 +238,12 @@ function checkIdle() {
   window.addEventListener(type, markActivity, { passive: true, capture: true }));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
 
-/* 接続前の画面に戻す。keepPending=true なら選択済みの写真は残す */
-function lock(message, keepPending) {
+/* 接続前の画面に戻す（アクセストークンも破棄）。keepPending=true なら選択済みの写真は残す */
+function lock(message, keepPending, ok) {
   backendReady = false;
+  accessToken = null;
+  backend = null;
   clearTimeout(idleTimer);
-  pendingCalls.forEach(call => { clearTimeout(call.timer); call.reject(new Error('接続が終了しました')); });
-  pendingCalls.clear();
   closeModal(false); // 確認ダイアログが開いていれば閉じる（操作は中止）
   resetResults();
   if (!keepPending) { clearPending(); $('memo').value = ''; hideMsg('regMsg'); }
@@ -260,10 +253,10 @@ function lock(message, keepPending) {
   $('login').classList.add('active');
   $('connectBtn').disabled = false;
   updateFab();
-  if (message) msg('loginMsg', message, false);
+  if (message) msg('loginMsg', message, !!ok);
 }
 function logout() {
-  if (hostOrigin) window.parent.postMessage({ type: 'logout' }, hostOrigin);
+  lock('ログアウトしました。', false, true);
 }
 
 /* ---------- 画像取り込み ---------- */
@@ -315,14 +308,6 @@ function clearPending() {
 }
 
 /* ---------- 登録：1件=1ID、写真をIDに紐付け ---------- */
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1]);
-    reader.onerror = () => reject(reader.error || new Error('画像を読み込めませんでした'));
-    reader.readAsDataURL(blob);
-  });
-}
 async function save() {
   const date = $('rxDate').value;
   if (!date) return msg('regMsg', '処方日を入力してください', false);
@@ -337,9 +322,9 @@ async function save() {
   if (!confirmed) return;
   const btn = $('saveBtn'); btn.disabled = true; btn.textContent = '保存中…';
   try {
-    const photos = [];
-    for (const photo of pending) photos.push({ base64: await blobToBase64(photo.blob) });
-    const result = await gasCall('save', { date: date, memo: $('memo').value, photos: photos }, 120000);
+    const result = await call(b => b.save({
+      date: date, memo: $('memo').value, photos: pending.map(photo => photo.blob)
+    }));
     msg('regMsg', '保存しました（ID: ' + result.id + ' / ' + result.photoCount + '枚）', true);
     clearPending();
     $('memo').value = '';
@@ -363,6 +348,7 @@ function resetResults() {
   searchGeneration++;
   photoQueue.length = 0;
   if (photoObserver) photoObserver.disconnect();
+  releasePhotoUrls(Array.from(photoUrls));
   $('results').replaceChildren();
   $('count').hidden = true;
   $('sp').style.display = 'none';
@@ -383,7 +369,7 @@ async function search() {
   const generation = searchGeneration;
   $('sp').style.display = 'block';
   try {
-    const list = await gasCall('search', { startMonth: start, endMonth: end });
+    const list = await call(b => b.search(start, end));
     if (generation !== searchGeneration) return;
     $('sp').style.display = 'none';
     render(list);
@@ -397,6 +383,10 @@ async function search() {
 /* 写真は画面に近づいたものから、2枚ずつ読み込む */
 const PHOTO_CONCURRENCY = 2;
 const photoQueue = [];
+const photoUrls = new Set(); // 表示中の写真のURL（不要になったら解放する）
+function releasePhotoUrls(urls) {
+  urls.forEach(url => { URL.revokeObjectURL(url); photoUrls.delete(url); });
+}
 let photoActive = 0;
 const photoObserver = 'IntersectionObserver' in window
   ? new IntersectionObserver(entries => {
@@ -414,12 +404,13 @@ function pumpPhotos() {
     const ph = photoQueue.shift();
     if (!ph.isConnected) continue;
     photoActive++;
-    gasCall('getPhoto', { fileId: ph.dataset.fileId })
-      .then(photo => {
+    call(b => b.getPhoto(ph.dataset.fileId))
+      .then(blob => {
         if (!ph.isConnected) return;
         const im = document.createElement('img');
         im.alt = 'お薬手帳の写真';
-        im.src = 'data:' + photo.mimeType + ';base64,' + photo.base64;
+        im.src = URL.createObjectURL(blob);
+        photoUrls.add(im.src);
         ph.replaceWith(im);
       })
       .catch(() => { if (ph.isConnected) ph.textContent = '写真を読み込めませんでした'; })
@@ -539,7 +530,8 @@ async function deletePhoto(card, wrap, fileId) {
   const btn = wrap.querySelector('button'), err = wrap.querySelector('.msg');
   btn.disabled = true; btn.textContent = '削除中…'; err.className = 'msg';
   try {
-    const result = await gasCall('deletePhoto', { fileId: fileId });
+    const result = await call(b => b.deletePhoto(fileId));
+    releasePhotoUrls(Array.from(wrap.querySelectorAll('img'), im => im.src));
     wrap.remove();
     if (result.recordDeleted) card.remove();
     refreshResultSummary();
@@ -587,17 +579,6 @@ function scrollToEdge(edge) {
 
 /* ---------- 起動時 ---------- */
 $('rxDate').value = todayStr();
-if (EMBEDDED) {
-  // GASの画面に埋め込まれている：接続情報を受け取るまで待つ
-  $('connectBtn').disabled = true;
-  msg('loginMsg', '接続しています…', true);
-  window.parent.postMessage({ type: 'child-ready' }, '*');
-  hostWaitTimer = setTimeout(() => {
-    if (backendReady) return;
-    $('connectBtn').disabled = false;
-    msg('loginMsg', '接続情報を受け取れませんでした。もう一度接続してください。', false);
-  }, 10000);
-}
 </script>
 </body>
 </html>

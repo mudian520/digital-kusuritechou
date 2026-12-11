@@ -1,134 +1,27 @@
-name: Deploy GAS and GitHub Pages
+name: Deploy GitHub Pages
 
 on:
   push:
     branches: [main]
+    paths:
+      - index.html
+      - google-api.js
+      - style.css
+      - privacy.html
+      - manifest.webmanifest
+      - images/**
+      - .github/workflows/deploy.yml
   workflow_dispatch:
-    inputs:
-      target:
-        description: 強制デプロイ対象（差分チェックを行わない）
-        type: choice
-        default: both
-        options:
-          - both
-          - gas
-          - pages
 
 permissions:
   contents: read
 
-# 差分判定を使うため、実行中のデプロイを途中で止めない（止めると変更が次回の差分に残らない）
 concurrency:
-  group: deploy
+  group: pages
   cancel-in-progress: false
 
 jobs:
-  # ---------------------------------------------------------------
-  # 1. GAS / Pages のファイルに変更があるかチェック
-  # ---------------------------------------------------------------
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      gas: ${{ steps.detect.outputs.gas }}
-      pages: ${{ steps.detect.outputs.pages }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Detect changed files
-        id: detect
-        env:
-          EVENT: ${{ github.event_name }}
-          TARGET: ${{ inputs.target }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
-        run: |
-          gas=false
-          pages=false
-
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            # 手動実行は差分を見ずに指定対象をデプロイ
-            case "$TARGET" in
-              gas)   gas=true ;;
-              pages) pages=true ;;
-              *)     gas=true; pages=true ;;
-            esac
-          elif ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            # 初回push・force pushなどで比較元が無い場合は両方デプロイ
-            echo "No comparable base commit. Deploy both."
-            gas=true
-            pages=true
-          else
-            changed="$(git diff --name-only "$BEFORE" "$AFTER")"
-            echo "Changed files:"
-            echo "$changed"
-
-            # GAS: gas/ 配下
-            if echo "$changed" | grep -qE '^gas/'; then gas=true; fi
-            # Pages: 画面ファイル
-            if echo "$changed" | grep -qE '^(index\.html|style\.css|privacy\.html|manifest\.webmanifest|images/.+)$'; then pages=true; fi
-            # ワークフロー自体の変更は両方を再デプロイして動作確認
-            if echo "$changed" | grep -qE '^\.github/workflows/deploy\.yml$'; then gas=true; pages=true; fi
-          fi
-
-          echo "gas=$gas"     >> "$GITHUB_OUTPUT"
-          echo "pages=$pages" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Deploy targets"
-            echo "- GAS: $gas"
-            echo "- GitHub Pages: $pages"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # ---------------------------------------------------------------
-  # 2. GAS に変更があればデプロイ
-  # ---------------------------------------------------------------
-  deploy-gas:
-    needs: changes
-    if: needs.changes.outputs.gas == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Install clasp
-        run: npm install --global @google/clasp@3
-
-      - name: Configure clasp credentials
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          CLASP_JSON: ${{ secrets.CLASP_JSON }}
-        run: |
-          if [ -z "$CLASPRC_JSON" ] || [ -z "$CLASP_JSON" ]; then
-            echo "::error::GitHub secrets CLASPRC_JSON and CLASP_JSON are required"
-            exit 1
-          fi
-          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
-          printf '%s' "$CLASP_JSON" > .clasp.json
-
-      - name: Deploy GAS backend
-        env:
-          GAS_DEPLOYMENT_ID: ${{ vars.GAS_DEPLOYMENT_ID }}
-        run: |
-          if [ -z "$GAS_DEPLOYMENT_ID" ]; then
-            echo "::error::Repository variable GAS_DEPLOYMENT_ID is not set"
-            exit 1
-          fi
-          clasp push --force
-          clasp deploy -i "$GAS_DEPLOYMENT_ID" --description "Ver.$(TZ=Asia/Tokyo date +%Y%m%d_%H%M%S)"
-
-  # ---------------------------------------------------------------
-  # 3. Pages に変更があればデプロイ（GASを同時に更新する場合は成功後に実行）
-  # ---------------------------------------------------------------
   deploy-pages:
-    needs: [changes, deploy-gas]
-    if: >-
-      !cancelled() &&
-      needs.changes.outputs.pages == 'true' &&
-      (needs.deploy-gas.result == 'success' || needs.deploy-gas.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,20 +35,25 @@ jobs:
 
       - name: Build GitHub Pages site
         env:
-          GAS_WEB_APP_URL: ${{ vars.GAS_WEB_APP_URL }}
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
         run: |
-          if [ -z "$GAS_WEB_APP_URL" ]; then
-            echo "::error::Repository variable GAS_WEB_APP_URL is not set"
+          if [ -z "$GOOGLE_CLIENT_ID" ]; then
+            echo "::error::Repository variable GOOGLE_CLIENT_ID is not set"
+            exit 1
+          fi
+          if ! printf '%s' "$GOOGLE_CLIENT_ID" | grep -Eq '^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$'; then
+            echo "::error::GOOGLE_CLIENT_ID must look like 123456789-xxxx.apps.googleusercontent.com"
             exit 1
           fi
           mkdir -p dist
-          cp index.html style.css privacy.html manifest.webmanifest dist/
+          cp index.html google-api.js style.css privacy.html manifest.webmanifest dist/
           cp -r images dist/
-          sed -i "s|YOUR_GAS_WEB_APP_URL|${GAS_WEB_APP_URL}|" dist/index.html
-          grep -q "${GAS_WEB_APP_URL}" dist/index.html
-          # style.css のキャッシュ対策（コミットごとにURLを変える）
-          sed -i "s|href=\"style.css\"|href=\"style.css?v=${GITHUB_SHA::7}\"|" dist/index.html
+          sed -i "s|YOUR_GOOGLE_CLIENT_ID|${GOOGLE_CLIENT_ID}|" dist/index.html
+          grep -q "${GOOGLE_CLIENT_ID}" dist/index.html
+          # キャッシュ対策（コミットごとにURLを変える）
+          sed -i "s|href=\"style.css\"|href=\"style.css?v=${GITHUB_SHA::7}\"|; s|src=\"google-api.js\"|src=\"google-api.js?v=${GITHUB_SHA::7}\"|" dist/index.html
           grep -q "style.css?v=${GITHUB_SHA::7}" dist/index.html
+          grep -q "google-api.js?v=${GITHUB_SHA::7}" dist/index.html
 
       - uses: actions/configure-pages@v6
 
