@@ -1,0 +1,510 @@
+/**
+ * 電子お薬手帳：Google Drive / Google Sheets を直接呼ぶ処理（GASは使わない）
+ *
+ * - 権限は drive.file（このアプリが作ったファイル・フォルダだけ）
+ * - 保存先：「お薬手帳」フォルダ > 「写真」フォルダ、スプレッドシート（records / photos シート）
+ * - 列の位置は固定せず、1行目の見出し名で判断する
+ * - DOMには触れない（ブラウザーでもNode.jsのテストでも同じコードが動く）
+ */
+(function (root) {
+  'use strict';
+
+  const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+  const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+  const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+  const FOLDER_MIME = 'application/vnd.google-apps.folder';
+  const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+  const APP_KEY = 'kusuritechou'; // appProperties（このアプリだけが見えるラベル）のキー
+
+  const RECORDS = 'records';
+  const PHOTOS = 'photos';
+  const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ' };
+  const PHOTO_COLUMNS = { id: 'ID', fileId: 'ファイルID', name: 'ファイル名', url: 'URL' };
+
+  const DEFAULTS = {
+    folderName: 'お薬手帳',
+    photoFolderName: '写真',
+    spreadsheetName: 'お薬手帳DB',
+    maxMemoLength: 500
+  };
+
+  /** アクセストークンが無い・期限切れ・Google側で無効になった */
+  class SessionExpiredError extends Error {
+    constructor() {
+      super('SESSION_EXPIRED');
+      this.name = 'SessionExpiredError';
+    }
+  }
+
+  class ApiError extends Error {
+    constructor(status, message) {
+      super(message);
+      this.name = 'ApiError';
+      this.status = status;
+    }
+  }
+
+  /* ---------- 共通の小さな関数 ---------- */
+
+  const pad = function (n, width) { return String(n).padStart(width || 2, '0'); };
+
+  function formatDate(date) {
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  }
+  function formatDateTime(date) {
+    return formatDate(date) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+  }
+  function formatStamp(date) {
+    return date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) +
+      pad(date.getHours()) + pad(date.getMinutes()) + pad(date.getSeconds());
+  }
+
+  function isValidDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + 'T00:00:00Z');
+    return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  }
+  function isValidMonth(value) {
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+  }
+
+  /** シートの値を文字列にする。手入力された 2026/12/1 などの日付も yyyy-MM-dd にそろえる */
+  function cellText(value) { return value == null ? '' : String(value); }
+  function normalizeDate(value) {
+    const text = cellText(value).trim();
+    const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/.exec(text);
+    return match ? match[1] + '-' + pad(match[2]) + '-' + pad(match[3]) : text;
+  }
+
+  function columnLetter(n) {
+    let letter = '';
+    while (n > 0) {
+      const rest = (n - 1) % 26;
+      letter = String.fromCharCode(65 + rest) + letter;
+      n = Math.floor((n - 1) / 26);
+    }
+    return letter;
+  }
+
+  function maxColumn(cols) {
+    return Math.max.apply(null, Object.keys(cols).map(function (key) { return cols[key]; }));
+  }
+
+  /** {キー: 値} を、列マップの位置に並べた1行分の配列にする（未使用の列は空文字） */
+  function buildRow(cols, values) {
+    const row = [];
+    for (let i = 0; i < maxColumn(cols); i++) row.push('');
+    Object.keys(values).forEach(function (key) { row[cols[key] - 1] = values[key]; });
+    return row;
+  }
+
+  function query(params) {
+    return new URLSearchParams(params).toString();
+  }
+
+  /* ---------- 本体 ---------- */
+
+  /**
+   * @param {object} deps
+   *   fetch    : fetch互換の関数
+   *   getToken : アクセストークンを返す関数（無い・期限切れなら SessionExpiredError を投げる）
+   *   now      : 現在時刻（Date）を返す関数
+   *   uuid     : ランダム文字列を返す関数
+   *   config   : DEFAULTS の上書き
+   */
+  function createBackend(deps) {
+    const config = Object.assign({}, DEFAULTS, deps.config || {});
+    let databasePromise = null;
+
+    async function errorMessage(response) {
+      try {
+        const data = await response.json();
+        if (data && data.error && data.error.message) return data.error.message;
+      } catch (e) { /* 本文なし */ }
+      return response.statusText || 'エラー';
+    }
+
+    async function request(method, url, options) {
+      options = options || {};
+      const headers = Object.assign({ Authorization: 'Bearer ' + deps.getToken() }, options.headers);
+      let body = options.body;
+      if (options.json !== undefined) {
+        body = JSON.stringify(options.json);
+        headers['Content-Type'] = 'application/json; charset=UTF-8';
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, options.timeoutMs || 60000);
+      let response;
+      try {
+        response = await deps.fetch(url, { method: method, headers: headers, body: body, signal: controller.signal });
+      } catch (error) {
+        throw new Error(error && error.name === 'AbortError'
+          ? 'Googleから応答がありません。時間をおいて再試行してください'
+          : 'Googleに接続できませんでした。通信状況を確認してください');
+      } finally {
+        clearTimeout(timer);
+      }
+      if (response.status === 401) throw new SessionExpiredError();
+      if (!response.ok) {
+        throw new ApiError(response.status, 'Google APIのエラー（' + response.status + '）：' + await errorMessage(response));
+      }
+      if (options.as === 'blob') return response.blob();
+      if (response.status === 204) return null;
+      const text = await response.text();
+      return text ? JSON.parse(text) : null;
+    }
+
+    /* ----- Drive：フォルダ・スプレッドシートの準備 ----- */
+
+    async function findAppFile(kind, mimeType) {
+      const q = "appProperties has { key='" + APP_KEY + "' and value='" + kind + "' }" +
+        " and mimeType='" + mimeType + "' and trashed=false";
+      const data = await request('GET', DRIVE + '?' + query({
+        q: q, fields: 'files(id)', orderBy: 'createdTime', pageSize: '10', spaces: 'drive'
+      }));
+      return data && data.files && data.files.length ? data.files[0].id : null;
+    }
+
+    async function createAppFile(kind, name, mimeType, parentId) {
+      const metadata = { name: name, mimeType: mimeType, appProperties: {} };
+      metadata.appProperties[APP_KEY] = kind;
+      if (parentId) metadata.parents = [parentId];
+      const created = await request('POST', DRIVE + '?' + query({ fields: 'id' }), { json: metadata });
+      return created.id;
+    }
+
+    async function findOrCreate(kind, name, mimeType, parentId) {
+      const found = await findAppFile(kind, mimeType);
+      if (found) return { id: found, created: false };
+      return { id: await createAppFile(kind, name, mimeType, parentId), created: true };
+    }
+
+    async function listSheets(spreadsheetId) {
+      const data = await request('GET', SHEETS + '/' + spreadsheetId + '?' + query({
+        fields: 'sheets.properties(sheetId,title)'
+      }));
+      const ids = {};
+      ((data && data.sheets) || []).forEach(function (sheet) { ids[sheet.properties.title] = sheet.properties.sheetId; });
+      return ids;
+    }
+
+    /** records / photos シートを（なければ）用意する。新しいスプレッドシートの最初のシートは records にする */
+    async function ensureSheets(spreadsheetId, isNew) {
+      let ids = await listSheets(spreadsheetId);
+      const requests = [];
+      const titles = Object.keys(ids);
+      if (isNew && titles.length === 1 && !(RECORDS in ids)) {
+        requests.push({ updateSheetProperties: { properties: { sheetId: ids[titles[0]], title: RECORDS }, fields: 'title' } });
+        ids = {};
+        ids[RECORDS] = 0; // 以下で存在確認するための仮の値（直後に取得し直す）
+      }
+      [RECORDS, PHOTOS].forEach(function (title) {
+        if (!(title in ids)) requests.push({ addSheet: { properties: { title: title } } });
+      });
+      if (!requests.length) return ids;
+      await request('POST', SHEETS + '/' + spreadsheetId + ':batchUpdate', { json: { requests: requests } });
+      return listSheets(spreadsheetId);
+    }
+
+    /** フォルダ・写真フォルダ・スプレッドシートを（なければ）作る。接続のたびに1回だけ実行する */
+    function ensureDatabase() {
+      if (!databasePromise) {
+        databasePromise = loadDatabase().catch(function (error) {
+          databasePromise = null; // 失敗したら次回やり直せるようにする
+          throw error;
+        });
+      }
+      return databasePromise;
+    }
+
+    async function loadDatabase() {
+      const rootFolder = await findOrCreate('root', config.folderName, FOLDER_MIME, null);
+      const photoFolder = await findOrCreate('photos', config.photoFolderName, FOLDER_MIME, rootFolder.id);
+      const spreadsheet = await findOrCreate('db', config.spreadsheetName, SHEET_MIME, rootFolder.id);
+      const sheetIds = await ensureSheets(spreadsheet.id, spreadsheet.created);
+      // 見出しも先に整える（見出しが想定と異なるシートはここでエラーにする）
+      await Promise.all([
+        readTable(spreadsheet.id, RECORDS, RECORD_COLUMNS, true),
+        readTable(spreadsheet.id, PHOTOS, PHOTO_COLUMNS, true)
+      ]);
+      return {
+        rootFolderId: rootFolder.id,
+        photoFolderId: photoFolder.id,
+        spreadsheetId: spreadsheet.id,
+        sheetIds: sheetIds
+      };
+    }
+
+    /* ----- Sheets：見出し名で列を判断して読み書き ----- */
+
+    /**
+     * シートを読み、{cols: {キー: 列番号}, rows: 2行目以降} を返す。
+     * - 空のシートは見出し行を作る
+     * - 足りない見出しは右端に追加する（既存の列・データは動かさない）
+     * - 必要な見出しが1つもない、または同名の見出しが複数ある場合はエラー
+     * headerOnly=true なら1行目だけ読む
+     */
+    async function readTable(spreadsheetId, title, columns, headerOnly) {
+      const range = headerOnly ? title + '!1:1' : title;
+      const data = await request('GET', SHEETS + '/' + spreadsheetId + '/values/' + encodeURIComponent(range));
+      const values = (data && data.values) || [];
+      const keys = Object.keys(columns);
+      const names = keys.map(function (key) { return columns[key]; });
+      const header = (values[0] || []).map(function (value) { return cellText(value).trim(); });
+      const writes = [];
+
+      if (!header.length) {
+        names.forEach(function (name, index) { header.push(name); writes.push({ col: index + 1, value: name }); });
+      } else {
+        const found = names.filter(function (name) { return header.indexOf(name) >= 0; });
+        if (!found.length) {
+          throw new Error('スプレッドシートの列見出しが想定と異なります：' + title);
+        }
+        found.forEach(function (name) {
+          if (header.indexOf(name) !== header.lastIndexOf(name)) {
+            throw new Error('列見出し「' + name + '」が重複しています：' + title);
+          }
+        });
+        names.forEach(function (name) {
+          if (header.indexOf(name) < 0) {
+            header.push(name);
+            writes.push({ col: header.length, value: name });
+          }
+        });
+      }
+
+      if (writes.length) {
+        await request('POST', SHEETS + '/' + spreadsheetId + '/values:batchUpdate', {
+          json: {
+            valueInputOption: 'RAW',
+            data: writes.map(function (write) {
+              return { range: title + '!' + columnLetter(write.col) + '1', values: [[write.value]] };
+            })
+          }
+        });
+      }
+
+      const cols = {};
+      keys.forEach(function (key, index) { cols[key] = header.indexOf(names[index]) + 1; });
+      return { cols: cols, rows: values.slice(1) };
+    }
+
+    /** 末尾に行を追加し、書き込まれた範囲（例：photos!A5:D6）を返す */
+    async function appendRows(spreadsheetId, title, rows) {
+      const result = await request('POST', SHEETS + '/' + spreadsheetId + '/values/' +
+        encodeURIComponent(title + '!A1') + ':append?' + query({ valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS' }),
+      { json: { values: rows } });
+      const range = result && result.updates && result.updates.updatedRange;
+      if (!range) throw new Error('書き込み先の行を確認できませんでした');
+      return range;
+    }
+
+    function clearRange(spreadsheetId, range) {
+      return request('POST', SHEETS + '/' + spreadsheetId + '/values/' + encodeURIComponent(range) + ':clear', { json: {} });
+    }
+
+    function deleteRow(db, title, rowNumber) {
+      return request('POST', SHEETS + '/' + db.spreadsheetId + ':batchUpdate', {
+        json: {
+          requests: [{
+            deleteDimension: {
+              range: { sheetId: db.sheetIds[title], dimension: 'ROWS', startIndex: rowNumber - 1, endIndex: rowNumber }
+            }
+          }]
+        }
+      });
+    }
+
+    /* ----- 保存 ----- */
+
+    function uploadPhoto(blob, name, parentId) {
+      const boundary = 'kusuri' + deps.uuid().replace(/[^A-Za-z0-9]/g, '');
+      const metadata = JSON.stringify({ name: name, parents: [parentId], mimeType: 'image/jpeg' });
+      const body = new Blob([
+        '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
+        metadata,
+        '\r\n--' + boundary + '\r\nContent-Type: image/jpeg\r\n\r\n',
+        blob,
+        '\r\n--' + boundary + '--'
+      ]);
+      return request('POST', UPLOAD + '?' + query({ uploadType: 'multipart', fields: 'id,name,webViewLink' }), {
+        headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+        body: body,
+        timeoutMs: 120000
+      });
+    }
+
+    async function save(payload) {
+      const date = String(payload.date || '');
+      if (!isValidDate(date)) throw new Error('有効な処方日を指定してください');
+      if (!Array.isArray(payload.photos) || !payload.photos.length) throw new Error('写真を1枚以上追加してください');
+      const memo = String(payload.memo == null ? '' : payload.memo).trim();
+      if (memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+
+      const db = await ensureDatabase();
+      const tables = await Promise.all([
+        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, true),
+        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, true)
+      ]);
+      const recordCols = tables[0].cols, photoCols = tables[1].cols;
+
+      // ID：YKT-＋登録日時（yyyyMMddHHmmss）＋ランダム英数字。登録日時の列も同じ時刻にする
+      const registeredAt = deps.now();
+      const id = 'YKT-' + formatStamp(registeredAt) + '-' + deps.uuid();
+      const files = [];
+      let photoRange = null, recordRange = null;
+
+      try {
+        for (let index = 0; index < payload.photos.length; index++) {
+          const name = id + '_' + (index + 1) + '.jpg';
+          const file = await uploadPhoto(payload.photos[index], name, db.photoFolderId);
+          files.push({ id: file.id, name: name, url: file.webViewLink || '' });
+        }
+        photoRange = await appendRows(db.spreadsheetId, PHOTOS, files.map(function (file) {
+          return buildRow(photoCols, { id: id, fileId: file.id, name: file.name, url: file.url });
+        }));
+        recordRange = await appendRows(db.spreadsheetId, RECORDS, [buildRow(recordCols, {
+          id: id, date: date, created: formatDateTime(registeredAt), memo: memo
+        })]);
+        return { id: id, date: date, photoCount: files.length };
+      } catch (error) {
+        if (error instanceof SessionExpiredError) {
+          // 後片付けもできないため、そのまま通知する（途中まで保存された分は次回の保存に影響しない）
+          throw error;
+        }
+        throw new Error('保存に失敗しました：' + error.message + await rollback(db, files, photoRange, recordRange));
+      }
+    }
+
+    /** 保存の途中で失敗したとき、書いた行を消し、アップロード済みの写真をごみ箱へ。失敗した後片付けの説明を返す */
+    async function rollback(db, files, photoRange, recordRange) {
+      const notes = [];
+      let sheetClean = true;
+      if (recordRange) {
+        try { await clearRange(db.spreadsheetId, recordRange); }
+        catch (e) { sheetClean = false; notes.push('記録行の後片付けに失敗しました：' + e.message); }
+      }
+      if (photoRange && sheetClean) {
+        try { await clearRange(db.spreadsheetId, photoRange); }
+        catch (e) { sheetClean = false; notes.push('写真情報の後片付けに失敗しました：' + e.message); }
+      }
+      if (!photoRange || sheetClean) {
+        for (const file of files) {
+          try { await trash(file.id); }
+          catch (e) { notes.push('Drive上の写真を削除できませんでした（' + file.id + '）：' + e.message); }
+        }
+      } else if (files.length) {
+        notes.push('シートとの不整合を避けるため、Drive上の写真は残しています');
+      }
+      return notes.length ? ' 後片付けの詳細：' + notes.join(' / ') : '';
+    }
+
+    function trash(fileId) {
+      return request('PATCH', DRIVE + '/' + encodeURIComponent(fileId) + '?' + query({ fields: 'id' }), { json: { trashed: true } });
+    }
+
+    /* ----- 検索（処方日の開始月〜終了月） ----- */
+
+    async function search(startMonth, endMonth) {
+      if (!isValidMonth(startMonth) || !isValidMonth(endMonth)) throw new Error('開始月と終了月を指定してください');
+      if (startMonth > endMonth) throw new Error('開始月は終了月以前にしてください');
+      // 日付は yyyy-MM-dd 形式の文字列比較で範囲判定できる
+      const from = startMonth + '-01';
+      const to = endMonth + '-31';
+
+      const db = await ensureDatabase();
+      const tables = await Promise.all([
+        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
+        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
+      ]);
+      const rc = tables[0].cols, pc = tables[1].cols;
+
+      const records = tables[0].rows.map(function (row) {
+        return {
+          id: cellText(row[rc.id - 1]),
+          date: normalizeDate(row[rc.date - 1]),
+          created: cellText(row[rc.created - 1]),
+          memo: cellText(row[rc.memo - 1])
+        };
+      }).filter(function (record) {
+        return record.id && record.date >= from && record.date <= to;
+      });
+      if (!records.length) return [];
+
+      const photosById = {};
+      tables[1].rows.forEach(function (row) {
+        const id = cellText(row[pc.id - 1]);
+        if (!id) return;
+        (photosById[id] = photosById[id] || []).push(cellText(row[pc.fileId - 1]));
+      });
+
+      return records.map(function (record) {
+        record.photoIds = photosById[record.id] || [];
+        return record;
+      }).sort(function (a, b) {
+        return a.date === b.date ? (a.created < b.created ? 1 : -1) : (a.date < b.date ? 1 : -1);
+      });
+    }
+
+    /* ----- 写真の取得・削除 ----- */
+
+    /** 写真（JPEG）を取得する。drive.file の権限なので、このアプリが保存した写真だけ取得できる */
+    async function getPhoto(fileId) {
+      if (!fileId) throw new Error('写真IDが指定されていません');
+      return request('GET', DRIVE + '/' + encodeURIComponent(fileId) + '?' + query({ alt: 'media' }), { as: 'blob', timeoutMs: 90000 });
+    }
+
+    function rowIndexOf(rows, column, text) {
+      for (let i = 0; i < rows.length; i++) {
+        if (cellText(rows[i][column - 1]) === text) return i;
+      }
+      return -1;
+    }
+
+    /**
+     * 写真を1枚削除する（Driveではごみ箱へ移動）。
+     * その記録の最後の1枚だった場合は、記録（recordsの行）も削除する。
+     */
+    async function deletePhoto(fileId) {
+      if (!fileId) throw new Error('写真IDが指定されていません');
+      const db = await ensureDatabase();
+      const photos = await readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false);
+      const pc = photos.cols;
+      const index = rowIndexOf(photos.rows, pc.fileId, fileId);
+      if (index < 0) throw new Error('このアプリに登録されていない写真です');
+      const recordId = cellText(photos.rows[index][pc.id - 1]);
+
+      // 先にDriveの写真をごみ箱へ。失敗したらシートは変えず、再実行できる順序にしている
+      try {
+        await trash(fileId);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error; // すでに無い場合は行だけ削除する
+      }
+      await deleteRow(db, PHOTOS, index + 2); // 1行目は見出し、行番号は1始まり
+
+      let recordDeleted = false;
+      const remaining = photos.rows.filter(function (row, i) {
+        return i !== index && cellText(row[pc.id - 1]) === recordId;
+      });
+      if (!remaining.length) {
+        const records = await readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false);
+        const recordIndex = rowIndexOf(records.rows, records.cols.id, recordId);
+        if (recordIndex >= 0) await deleteRow(db, RECORDS, recordIndex + 2);
+        recordDeleted = true;
+      }
+      return { recordId: recordId, recordDeleted: recordDeleted };
+    }
+
+    return { ensureDatabase: ensureDatabase, save: save, search: search, getPhoto: getPhoto, deletePhoto: deletePhoto };
+  }
+
+  const api = {
+    createBackend: createBackend,
+    SessionExpiredError: SessionExpiredError,
+    ApiError: ApiError,
+    DEFAULTS: DEFAULTS,
+    formatDate: formatDate
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.KusuriApi = api;
+})(typeof self !== 'undefined' ? self : this);
