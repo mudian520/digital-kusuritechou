@@ -59,6 +59,13 @@
         <input type="month" id="endMonth">
       </div>
     </div>
+    <label for="sortKey">並び順</label>
+    <select id="sortKey" onchange="applySort()">
+      <option value="date-desc">処方日が新しい順</option>
+      <option value="date-asc">処方日が古い順</option>
+      <option value="created-desc">登録が新しい順</option>
+      <option value="created-asc">登録が古い順</option>
+    </select>
     <div class="row mt">
       <button class="btn" type="button" onclick="search()">検索</button>
       <button class="btn sub" type="button" onclick="clearSearch()">クリア</button>
@@ -343,6 +350,7 @@ function resetResults() {
 }
 function clearSearch() {
   setDefaultMonths();
+  $('sortKey').value = 'date-desc';
   resetResults();
 }
 async function search() {
@@ -405,6 +413,7 @@ function render(list) {
   $('count').hidden = false;
   list.forEach(r => {
     const card = document.createElement('div'); card.className = 'card';
+    card.dataset.id = r.id; card.dataset.date = r.date; card.dataset.created = r.created || '';
     const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
     const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
     card.append(h, s);
@@ -436,8 +445,21 @@ function render(list) {
       else photoQueue.push(ph);
     });
   });
+  applySort();
   pumpPhotos();
   updateFab();
+}
+
+/* 表示中のカードを選んだ並び順に並べ替える（読み込み済みの写真や削除結果はそのまま） */
+function applySort() {
+  const [key, dir] = $('sortKey').value.split('-');
+  const sign = dir === 'asc' ? 1 : -1;
+  const second = key === 'date' ? 'created' : 'date';
+  const cmp = (a, b, k) => (a.dataset[k] < b.dataset[k] ? -1 : a.dataset[k] > b.dataset[k] ? 1 : 0);
+  const res = $('results');
+  Array.from(res.querySelectorAll(':scope > .card'))
+    .sort((a, b) => sign * (cmp(a, b, key) || cmp(a, b, second)) || cmp(a, b, 'id'))
+    .forEach(card => res.append(card));
 }
 
 /* ---------- 保存済み写真の削除 ---------- */
