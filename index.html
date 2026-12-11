@@ -78,6 +78,18 @@
 </main>
 <footer><a href="privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a></footer>
 
+<!-- 確認ダイアログ（標準のconfirmは使わない） -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalBody">
+    <h2 id="modalTitle"></h2>
+    <p id="modalBody"></p>
+    <div class="row">
+      <button class="btn sub" type="button" id="modalCancel">キャンセル</button>
+      <button class="btn" type="button" id="modalOk">OK</button>
+    </div>
+  </div>
+</div>
+
 <!-- 検索結果の上下移動 -->
 <div class="fab" id="fab" hidden>
   <button type="button" aria-label="先頭へ移動" onclick="scrollToEdge('top')">▲</button>
@@ -239,6 +251,7 @@ function lock(message, keepPending) {
   clearTimeout(idleTimer);
   pendingCalls.forEach(call => { clearTimeout(call.timer); call.reject(new Error('接続が終了しました')); });
   pendingCalls.clear();
+  closeModal(false); // 確認ダイアログが開いていれば閉じる（操作は中止）
   resetResults();
   if (!keepPending) { clearPending(); $('memo').value = ''; hideMsg('regMsg'); }
   $('nav').style.display = 'none';
@@ -314,6 +327,14 @@ async function save() {
   const date = $('rxDate').value;
   if (!date) return msg('regMsg', '処方日を入力してください', false);
   if (!pending.length) return msg('regMsg', '写真を追加してください', false);
+  const memoText = $('memo').value.trim();
+  const confirmed = await askConfirm({
+    title: '保存の確認',
+    message: '次の内容で保存します。\n処方日：' + date + '\n写真：' + pending.length + '枚\nメモ：' +
+      (memoText ? (memoText.length > 30 ? memoText.slice(0, 30) + '…' : memoText) : 'なし'),
+    okText: '保存する'
+  });
+  if (!confirmed) return;
   const btn = $('saveBtn'); btn.disabled = true; btn.textContent = '保存中…';
   try {
     const photos = [];
@@ -417,6 +438,10 @@ function render(list) {
     const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
     const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
     card.append(h, s);
+    if (r.created) {
+      const c = document.createElement('small'); c.className = 'created'; c.textContent = '登録日時：' + r.created;
+      card.append(c);
+    }
     if (r.memo) {
       const m = document.createElement('p'); m.className = 'memo'; m.textContent = r.memo;
       card.append(m);
@@ -462,13 +487,54 @@ function applySort() {
     .forEach(card => res.append(card));
 }
 
+/* ---------- 確認ダイアログ ---------- */
+let modalResolve = null, modalReturnFocus = null;
+function askConfirm(options) {
+  closeModal(false); // 開いたままなら先に閉じる
+  $('modalTitle').textContent = options.title;
+  $('modalBody').textContent = options.message;
+  const ok = $('modalOk');
+  ok.textContent = options.okText || 'OK';
+  ok.className = 'btn' + (options.danger ? ' danger-fill' : '');
+  modalReturnFocus = document.activeElement;
+  $('modal').hidden = false;
+  $('modalCancel').focus(); // 誤操作を避けるため、初期フォーカスはキャンセル
+  return new Promise(resolve => { modalResolve = resolve; });
+}
+function closeModal(result) {
+  if (!modalResolve) return;
+  const resolve = modalResolve;
+  modalResolve = null;
+  $('modal').hidden = true;
+  if (modalReturnFocus && modalReturnFocus.isConnected) modalReturnFocus.focus({ preventScroll: true });
+  modalReturnFocus = null;
+  resolve(result);
+}
+$('modalOk').addEventListener('click', () => closeModal(true));
+$('modalCancel').addEventListener('click', () => closeModal(false));
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(false); });
+document.addEventListener('keydown', e => {
+  if (!modalResolve) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeModal(false); }
+  if (e.key === 'Tab') { // フォーカスをダイアログ内の2つのボタンで循環させる
+    const first = $('modalCancel'), last = $('modalOk');
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+
 /* ---------- 保存済み写真の削除 ---------- */
 async function deletePhoto(card, wrap, fileId) {
   const isLast = card.querySelectorAll('.photo').length <= 1;
-  const question = isLast
-    ? '最後の1枚です。削除すると、この処方日の記録（ID）も削除されます。\nGoogleドライブのごみ箱へ移動します。削除しますか？'
-    : 'この写真を削除しますか？\nGoogleドライブのごみ箱へ移動します。';
-  if (!confirm(question)) return;
+  const confirmed = await askConfirm({
+    title: '写真の削除',
+    message: (isLast
+      ? '最後の1枚です。削除すると、この処方日の記録（ID）も削除されます。\n'
+      : 'この写真を削除しますか？\n') + 'Googleドライブのごみ箱へ移動します。',
+    okText: '削除する',
+    danger: true
+  });
+  if (!confirmed) return;
 
   const btn = wrap.querySelector('button'), err = wrap.querySelector('.msg');
   btn.disabled = true; btn.textContent = '削除中…'; err.className = 'msg';
