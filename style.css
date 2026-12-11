@@ -33,6 +33,7 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .memo { margin:10px 0 0; padding:10px 12px; background:var(--bg); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; }
 .card h3 { margin:0 0 2px; font-size:17px; }
 .card small { color:#777; word-break:break-all; }
+.card small.created { display:block; margin-top:2px; }
 .card img { display:block; width:100%; border-radius:8px; border:1px solid var(--line); }
 .photo { margin-top:10px; }
 .ph { padding:30px; text-align:center; color:#999; background:#edf1f8; border-radius:8px; }
@@ -48,3 +49,11 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .fab button { width:48px; height:48px; border:0; border-radius:50%; background:var(--main); color:#fff; font-size:20px; line-height:1; box-shadow:0 2px 8px rgba(0,0,0,.3); }
 footer { padding:20px 16px; text-align:center; font-size:13px; }
 footer a { color:var(--main); }
+
+/* 確認ダイアログ */
+.modal { position:fixed; inset:0; z-index:100; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(15,30,60,.5); overscroll-behavior:contain; touch-action:none; }
+.modal[hidden] { display:none; }
+.modal-box { width:100%; max-width:420px; background:#fff; border-radius:14px; padding:20px 16px 16px; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+.modal-box h2 { margin:0 0 10px; font-size:18px; }
+.modal-box p { margin:0 0 16px; white-space:pre-line; overflow-wrap:anywhere; line-height:1.6; }
+.btn.danger-fill { background:#c0392b; color:#fff; border:1px solid #c0392b; }
