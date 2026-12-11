@@ -20,14 +20,13 @@ const USER_PROP = {
 };
 
 const DEFAULT_PHOTO_FOLDER_NAME = '写真';
-const RECORD_HEADER = ['ID', '処方日', '登録日時', 'メモ'];
-// 旧見出し（メモ列なし・「日付」）は自動で現行の見出しへ移行する
-const LEGACY_RECORD_HEADERS = [
-  ['ID', '処方日', '登録日時'],
-  ['ID', '日付', '登録日時']
-];
 const MAX_MEMO_LENGTH = 500;
-const PHOTO_HEADER = ['ID', 'ファイルID', 'ファイル名', 'URL'];
+
+// 列の位置は固定せず、シート1行目の見出し名で判断する（列の並び替え・間への列追加が可能）
+const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ' };
+const PHOTO_COLUMNS = { id: 'ID', fileId: 'ファイルID', name: 'ファイル名', url: 'URL' };
+// 旧見出し → 現行の見出し（現行の見出しが無いときだけ名前を変更する）
+const RECORD_RENAMED_HEADERS = { '日付': '処方日' };
 
 /* ---------- Webアプリ入口 ---------- */
 
@@ -212,15 +211,20 @@ function ensureDatabase_(config) {
 
   const records = getOrCreateSheet_(spreadsheet, 'records');
   const photos = getOrCreateSheet_(spreadsheet, 'photos');
-  ensureHeader_(records, RECORD_HEADER, LEGACY_RECORD_HEADERS);
-  ensureHeader_(photos, PHOTO_HEADER, []);
-  return {
+  return attachColumns_({
     rootFolder: rootFolder,
     photoFolder: photoFolder,
     spreadsheet: spreadsheet,
     records: records,
     photos: photos
-  };
+  });
+}
+
+/** 各シートの見出しから列番号（1始まり）を求めて付ける。足りない見出しは右端に追加する */
+function attachColumns_(db) {
+  db.recordCols = resolveColumns_(db.records, RECORD_COLUMNS, RECORD_RENAMED_HEADERS);
+  db.photoCols = resolveColumns_(db.photos, PHOTO_COLUMNS, {});
+  return db;
 }
 
 /** 保存済みIDで素早くスプレッドシートを開く。使えなければ作り直す */
@@ -231,7 +235,9 @@ function openDatabase_() {
       const spreadsheet = SpreadsheetApp.openById(savedId);
       const records = spreadsheet.getSheetByName('records');
       const photos = spreadsheet.getSheetByName('photos');
-      if (records && photos) return { spreadsheet: spreadsheet, records: records, photos: photos };
+      if (records && photos) {
+        return attachColumns_({ spreadsheet: spreadsheet, records: records, photos: photos });
+      }
     } catch (error) {
       // 削除・権限なし：下で作り直す
     }
@@ -303,27 +309,73 @@ function getOrCreateSheet_(spreadsheet, name) {
   return spreadsheet.insertSheet(name);
 }
 
-function sameRow_(a, b) {
-  return b.every(function (value, index) { return a[index] === value; });
+/**
+ * 1行目の見出し名から {キー: 列番号} を返す。
+ * - 空のシートは見出し行を作る
+ * - 旧見出し（日付）は現行の見出し（処方日）へ名前を変更する
+ * - 足りない見出しは右端の列に追加する（既存の列・データは動かさない）
+ * - 必要な見出しが1つもない、または同名の見出しが複数ある場合はエラー
+ */
+function resolveColumns_(sheet, columns, renames) {
+  const keys = Object.keys(columns);
+  const names = keys.map(function (key) { return columns[key]; });
+  const lastColumn = sheet.getLastColumn();
+
+  if (sheet.getLastRow() === 0 || lastColumn === 0) {
+    sheet.getRange(1, 1, 1, names.length).setValues([names]);
+    return columnMap_(keys, names, names);
+  }
+
+  const headers = sheet.getRange(1, 1, 1, lastColumn).getValues()[0].map(function (value) {
+    return String(value == null ? '' : value).trim();
+  });
+
+  Object.keys(renames).forEach(function (oldName) {
+    const index = headers.indexOf(oldName);
+    if (index >= 0 && headers.indexOf(renames[oldName]) < 0) {
+      headers[index] = renames[oldName];
+      sheet.getRange(1, index + 1).setValue(renames[oldName]);
+    }
+  });
+
+  const found = names.filter(function (name) { return headers.indexOf(name) >= 0; });
+  if (!found.length) {
+    throw new Error('スプレッドシートの列見出しが想定と異なります：' + sheet.getName());
+  }
+  found.forEach(function (name) {
+    if (headers.indexOf(name) !== headers.lastIndexOf(name)) {
+      throw new Error('列見出し「' + name + '」が重複しています：' + sheet.getName());
+    }
+  });
+
+  const missing = names.filter(function (name) { return headers.indexOf(name) < 0; });
+  if (missing.length) {
+    sheet.getRange(1, headers.length + 1, 1, missing.length).setValues([missing]);
+    missing.forEach(function (name) { headers.push(name); });
+  }
+  return columnMap_(keys, names, headers);
 }
 
-function ensureHeader_(sheet, expected, legacies) {
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, expected.length).setValues([expected]);
-    return;
-  }
-  const range = sheet.getRange(1, 1, 1, expected.length);
-  const actual = range.getValues()[0];
-  if (sameRow_(actual, expected)) return;
-  const isLegacy = legacies.some(function (legacy) {
-    return sameRow_(actual, legacy) &&
-      actual.slice(legacy.length).every(function (value) { return value === ''; });
+/** キー（id/dateなど）→ 見出し名 → 列番号（1始まり）の対応表を作る */
+function columnMap_(keys, names, headers) {
+  const map = {};
+  keys.forEach(function (key, i) {
+    map[key] = headers.indexOf(names[i]) + 1;
   });
-  if (isLegacy) {
-    range.setValues([expected]); // 旧見出しを現行の見出し（処方日・メモ）へ移行
-    return;
-  }
-  throw new Error('スプレッドシートの列見出しが想定と異なります：' + sheet.getName());
+  return map;
+}
+
+/** 列マップの中で最も右の列番号 */
+function maxColumn_(cols) {
+  return Math.max.apply(null, Object.keys(cols).map(function (key) { return cols[key]; }));
+}
+
+/** {キー: 値} を、列マップの位置に並べた1行分の配列にする（未使用の列は空文字） */
+function buildRow_(cols, values) {
+  const row = [];
+  for (let i = 0; i < maxColumn_(cols); i++) row.push('');
+  Object.keys(values).forEach(function (key) { row[cols[key] - 1] = values[key]; });
+  return row;
 }
 
 /* ---------- 保存 ---------- */
@@ -343,6 +395,8 @@ function saveRecord_(payload) {
   const db = ensureDatabase_();
   const id = 'YKT-' + date.replace(/-/g, '') + '-' + Utilities.getUuid();
   const files = [];
+  const photoWidth = maxColumn_(db.photoCols);
+  const recordWidth = maxColumn_(db.recordCols);
   let photoStartRow = null;
   let recordRow = null;
   let photoRowsWritten = false;
@@ -362,18 +416,21 @@ function saveRecord_(payload) {
       );
       const file = db.photoFolder.createFile(blob); // 写真フォルダに保存
       files.push(file);
-      return [id, file.getId(), name, file.getUrl()];
+      return buildRow_(db.photoCols, { id: id, fileId: file.getId(), name: name, url: file.getUrl() });
     });
 
     photoStartRow = db.photos.getLastRow() + 1;
-    db.photos.getRange(photoStartRow, 1, photoRows.length, 4).setValues(photoRows);
+    db.photos.getRange(photoStartRow, 1, photoRows.length, photoWidth).setValues(photoRows);
     photoRowsWritten = true;
 
     recordRow = db.records.getLastRow() + 1;
     // 処方日・登録日時・メモが日付型や数式に自動変換されないよう文字列として書き込む
-    db.records.getRange(recordRow, 2, 1, 3).setNumberFormat('@');
-    db.records.getRange(recordRow, 1, 1, 4)
-      .setValues([[id, date, formatDateTime_(new Date()), memo]]);
+    ['date', 'created', 'memo'].forEach(function (key) {
+      db.records.getRange(recordRow, db.recordCols[key]).setNumberFormat('@');
+    });
+    db.records.getRange(recordRow, 1, 1, recordWidth).setValues([buildRow_(db.recordCols, {
+      id: id, date: date, created: formatDateTime_(new Date()), memo: memo
+    })]);
     recordWritten = true;
 
     return { id: id, date: date, photoCount: photoRows.length };
@@ -383,7 +440,7 @@ function saveRecord_(payload) {
 
     if (recordWritten) {
       try {
-        db.records.getRange(recordRow, 1, 1, 4).clearContent();
+        db.records.getRange(recordRow, 1, 1, recordWidth).clearContent();
       } catch (cleanupError) {
         mayRemovePhotos = false;
         cleanupErrors.push('記録行の後片付けに失敗しました：' + cleanupError.message);
@@ -391,7 +448,7 @@ function saveRecord_(payload) {
     }
     if (photoRowsWritten && mayRemovePhotos) {
       try {
-        db.photos.getRange(photoStartRow, 1, files.length, 4).clearContent();
+        db.photos.getRange(photoStartRow, 1, files.length, photoWidth).clearContent();
       } catch (cleanupError) {
         mayRemovePhotos = false;
         cleanupErrors.push('写真情報の後片付けに失敗しました：' + cleanupError.message);
@@ -428,12 +485,14 @@ function searchRecords_(startMonth, endMonth) {
   const to = endMonth + '-31';
 
   const db = openDatabase_();
-  const records = readRows_(db.records, 4).map(function (row) {
+  const rc = db.recordCols;
+  const pc = db.photoCols;
+  const records = readRows_(db.records, rc).map(function (row) {
     return {
-      id: String(row[0] || ''),
-      date: dateValue_(row[1]),
-      created: dateTimeValue_(row[2]),
-      memo: String(row[3] || '')
+      id: String(row[rc.id - 1] || ''),
+      date: dateValue_(row[rc.date - 1]),
+      created: dateTimeValue_(row[rc.created - 1]),
+      memo: String(row[rc.memo - 1] || '')
     };
   }).filter(function (record) {
     return record.id && record.date >= from && record.date <= to;
@@ -441,11 +500,11 @@ function searchRecords_(startMonth, endMonth) {
   if (!records.length) return [];
 
   const photosById = {};
-  readRows_(db.photos, 4).forEach(function (row) {
-    const id = String(row[0] || '');
+  readRows_(db.photos, pc).forEach(function (row) {
+    const id = String(row[pc.id - 1] || '');
     if (!id) return;
     if (!photosById[id]) photosById[id] = [];
-    photosById[id].push(String(row[1] || ''));
+    photosById[id].push(String(row[pc.fileId - 1] || ''));
   });
 
   return records.map(function (record) {
@@ -461,7 +520,7 @@ function searchRecords_(startMonth, endMonth) {
 function getPhoto_(fileId) {
   if (!fileId) throw new Error('写真IDが指定されていません');
   const db = openDatabase_();
-  if (!findRow_(db.photos, 2, fileId)) throw new Error('このアプリに登録されていない写真です');
+  if (!findRow_(db.photos, db.photoCols.fileId, fileId)) throw new Error('このアプリに登録されていない写真です');
 
   const blob = DriveApp.getFileById(fileId).getBlob();
   return {
@@ -479,9 +538,9 @@ function getPhoto_(fileId) {
 function deletePhoto_(fileId) {
   if (!fileId) throw new Error('写真IDが指定されていません');
   const db = openDatabase_();
-  const photoRow = findRow_(db.photos, 2, fileId);
+  const photoRow = findRow_(db.photos, db.photoCols.fileId, fileId);
   if (!photoRow) throw new Error('このアプリに登録されていない写真です');
-  const recordId = String(db.photos.getRange(photoRow, 1).getValue());
+  const recordId = String(db.photos.getRange(photoRow, db.photoCols.id).getValue());
 
   // 先にDriveの写真をごみ箱へ。失敗したらシートは変えず、再実行できる順序にしている
   let file = null;
@@ -495,8 +554,8 @@ function deletePhoto_(fileId) {
   db.photos.deleteRow(photoRow);
 
   let recordDeleted = false;
-  if (!findRow_(db.photos, 1, recordId)) {
-    const recordRow = findRow_(db.records, 1, recordId);
+  if (!findRow_(db.photos, db.photoCols.id, recordId)) {
+    const recordRow = findRow_(db.records, db.recordCols.id, recordId);
     if (recordRow) db.records.deleteRow(recordRow);
     recordDeleted = true;
   }
@@ -505,10 +564,11 @@ function deletePhoto_(fileId) {
 
 /* ---------- 共通 ---------- */
 
-function readRows_(sheet, columnCount) {
+/** 2行目以降を、列マップの最も右の列まで読み込む */
+function readRows_(sheet, cols) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
-  return sheet.getRange(2, 1, lastRow - 1, columnCount).getValues();
+  return sheet.getRange(2, 1, lastRow - 1, maxColumn_(cols)).getValues();
 }
 
 /** 指定列（1始まり）で値が完全一致する行番号を返す。見つからなければ0（ヘッダー行は対象外） */
