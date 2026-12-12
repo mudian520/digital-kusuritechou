@@ -213,10 +213,11 @@ async function onToken(response) {
 }
 
 function showAccount(account) {
-  const label = account && (account.email || account.name) || '';
+  const email = account && account.email || '';
+  const label = email ? email.split('@')[0] : (account && account.name || ''); // @より前だけ表示
   const el = $('account');
   el.textContent = label;
-  el.title = label;
+  el.title = email || label; // 長押し・ホバーでは全体を確認できる
   el.hidden = !label;
 }
 
