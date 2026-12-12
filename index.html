@@ -12,7 +12,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><span>💊 電子お薬手帳</span><button id="logoutBtn" type="button" onclick="logout()">ログアウト</button></header>
+<header>
+  <span class="title">💊 電子お薬手帳</span>
+  <div class="hdr-right">
+    <span class="account" id="account" hidden></span>
+    <button id="logoutBtn" type="button" onclick="logout()">ログアウト</button>
+  </div>
+</header>
 <nav id="nav">
   <button id="tab-reg" type="button" class="active" onclick="show('reg')">登録</button>
   <button id="tab-ref" type="button" onclick="show('ref')">参照</button>
@@ -202,7 +208,16 @@ async function onToken(response) {
     return msg('loginMsg', '接続に失敗しました：' + e.message, false);
   }
   backend = sessionBackend;
+  showAccount(await sessionBackend.getAccount().catch(() => null)); // 表示用。取れなくても接続は続ける
   startSession();
+}
+
+function showAccount(account) {
+  const label = account && (account.email || account.name) || '';
+  const el = $('account');
+  el.textContent = label;
+  el.title = label;
+  el.hidden = !label;
 }
 
 function startSession() {
@@ -258,6 +273,7 @@ function lock(message, keepPending, ok) {
   closeModal(false); // 確認ダイアログが開いていれば閉じる（操作は中止）
   resetResults();
   if (!keepPending) { clearPending(); clearMemo(); hideMsg('regMsg'); }
+  showAccount(null);
   $('nav').style.display = 'none';
   $('logoutBtn').style.display = 'none';
   ['reg', 'ref'].forEach(n => $(n).classList.remove('active'));
