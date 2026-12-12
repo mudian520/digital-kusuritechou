@@ -290,11 +290,13 @@ function logout() {
 /* ---------- メモの文字数表示（入力するたびに更新） ---------- */
 function updateMemoCount() {
   const memo = $('memo'), count = $('memoCount');
-  const length = memo.value.length, max = memo.maxLength;
+  renderCounter(count, memo.value.length, memo.maxLength);
+  $('memoClear').disabled = memo.value.length === 0;                   // 空のときは押せない
+}
+function renderCounter(count, length, max) {
   count.textContent = length + ' / ' + max;
   count.classList.toggle('near', length >= max * 0.9 && length < max); // 9割を超えたら注意
   count.classList.toggle('full', length >= max);                        // 上限に達した
-  $('memoClear').disabled = length === 0;                              // 空のときは押せない
 }
 function clearMemo() { $('memo').value = ''; updateMemoCount(); }
 async function memoClearClick() {
@@ -471,57 +473,86 @@ function pumpPhotos() {
   }
 }
 
+/* 記録1件分のカード（処方日・ID・登録日時・メモ・写真）を作る。編集・削除ボタンは右上 */
+function buildCard(r) {
+  const card = document.createElement('div'); card.className = 'card';
+  card.dataset.id = r.id; card.dataset.date = r.date; card.dataset.created = r.created || '';
+  const head = document.createElement('div'); head.className = 'card-head';
+  const title = document.createElement('div'); title.className = 'card-title';
+  const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
+  const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
+  title.append(h, s);
+  if (r.created) {
+    const c = document.createElement('small'); c.className = 'created'; c.textContent = '登録日時：' + r.created;
+    title.append(c);
+  }
+  const ops = document.createElement('div'); ops.className = 'card-ops';
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button'; editBtn.className = 'btn small sub card-edit'; editBtn.textContent = '編集';
+  editBtn.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を編集');
+  editBtn.onclick = () => startEdit(card);
+  const delRecord = document.createElement('button');
+  delRecord.type = 'button'; delRecord.className = 'btn small danger card-del'; delRecord.textContent = '削除';
+  delRecord.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を削除');
+  delRecord.onclick = () => deleteRecord(card, delRecord);
+  ops.append(editBtn, delRecord);
+  head.append(title, ops);
+  const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
+  const memoBox = document.createElement('div'); memoBox.className = 'memo-box';
+  card.append(head, recordErr, memoBox);
+  setMemoView(card, r.memo);
+  if (!r.photoIds.length) {
+    const none = document.createElement('p'); none.className = 'empty-photo';
+    none.textContent = '写真はありません';
+    card.append(none);
+  }
+  r.photoIds.forEach(fid => card.append(buildPhoto(fid)));
+  return card;
+}
+
+function setMemoView(card, memo) {
+  const box = card.querySelector('.memo-box');
+  box.replaceChildren();
+  if (memo) {
+    const m = document.createElement('p'); m.className = 'memo'; m.textContent = memo;
+    box.append(m);
+  }
+}
+
+/* 写真1枚分。「この写真を削除」は編集中だけ表示され、押すと削除予定の印が付く（保存するまで実際には消えない） */
+function buildPhoto(fileId) {
+  const wrap = document.createElement('div'); wrap.className = 'photo';
+  wrap.dataset.fileId = fileId;
+  const ph = document.createElement('div'); ph.className = 'ph';
+  ph.textContent = '写真を読み込み中…';
+  ph.dataset.fileId = fileId;
+  // 読み込みに失敗した写真も削除できるよう、すべての写真に付ける
+  const toggle = document.createElement('button');
+  toggle.type = 'button'; toggle.className = 'btn small danger full photo-toggle'; toggle.textContent = 'この写真を削除';
+  toggle.onclick = () => {
+    const marked = wrap.classList.toggle('removed');
+    toggle.textContent = marked ? '削除を取り消す' : 'この写真を削除';
+  };
+  wrap.append(ph, toggle);
+  return wrap;
+}
+
+function observePhotos(root) {
+  root.querySelectorAll('.ph').forEach(ph => {
+    if (photoObserver) photoObserver.observe(ph);
+    else photoQueue.push(ph);
+  });
+}
+
 function render(list) {
   const res = $('results');
   if (!list.length) return showEmpty();
   $('count').textContent = list.length + '件';
   $('count').hidden = false;
   list.forEach(r => {
-    const card = document.createElement('div'); card.className = 'card';
-    card.dataset.id = r.id; card.dataset.date = r.date; card.dataset.created = r.created || '';
-    // 見出し：左に処方日・ID・登録日時、右上に記録の削除ボタン
-    const head = document.createElement('div'); head.className = 'card-head';
-    const title = document.createElement('div'); title.className = 'card-title';
-    const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
-    const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
-    title.append(h, s);
-    if (r.created) {
-      const c = document.createElement('small'); c.className = 'created'; c.textContent = '登録日時：' + r.created;
-      title.append(c);
-    }
-    const delRecord = document.createElement('button');
-    delRecord.type = 'button'; delRecord.className = 'btn small danger card-del'; delRecord.textContent = '削除';
-    delRecord.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を削除');
-    delRecord.onclick = () => deleteRecord(card, delRecord);
-    head.append(title, delRecord);
-    const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
-    card.append(head, recordErr);
-    const memoBox = document.createElement('div'); memoBox.className = 'memo-box';
-    showMemoView(card, memoBox, r.memo);
-    card.append(memoBox);
-    if (!r.photoIds.length) {
-      const none = document.createElement('p'); none.className = 'empty-photo';
-      none.textContent = '写真はありません';
-      card.append(none);
-    }
-    r.photoIds.forEach(fid => {
-      const wrap = document.createElement('div'); wrap.className = 'photo';
-      const ph = document.createElement('div'); ph.className = 'ph';
-      ph.textContent = '写真を読み込み中…';
-      ph.dataset.fileId = fid;
-      // 読み込みに失敗した写真も削除できるよう、すべての写真に削除ボタンを付ける
-      const del = document.createElement('button');
-      del.type = 'button'; del.className = 'btn small danger full'; del.textContent = 'この写真を削除';
-      del.onclick = () => deletePhoto(card, wrap, fid);
-      const err = document.createElement('div'); err.className = 'msg';
-      wrap.append(ph, del, err);
-      card.append(wrap);
-    });
+    const card = buildCard(r);
     res.append(card);
-    card.querySelectorAll('.ph').forEach(ph => {
-      if (photoObserver) photoObserver.observe(ph);
-      else photoQueue.push(ph);
-    });
+    observePhotos(card);
   });
   applySort();
   pumpPhotos();
@@ -576,36 +607,6 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* ---------- 保存済み写真の削除 ---------- */
-async function deletePhoto(card, wrap, fileId) {
-  const isLast = card.querySelectorAll('.photo').length <= 1;
-  const confirmed = await askConfirm({
-    title: '写真の削除',
-    message: (isLast
-      ? '最後の1枚です。削除すると、この処方日の記録（ID）も削除されます。\n'
-      : 'この写真を削除しますか？\n') + 'Googleドライブのごみ箱へ移動します。',
-    okText: '削除する',
-    danger: true
-  });
-  if (!confirmed || card.dataset.busy) return;
-
-  const btn = wrap.querySelector('button'), err = wrap.querySelector('.msg');
-  card.dataset.busy = '1';
-  btn.disabled = true; btn.textContent = '削除中…'; err.className = 'msg';
-  try {
-    const result = await call(b => b.deletePhoto(fileId));
-    releasePhotoUrls(Array.from(wrap.querySelectorAll('img'), im => im.src));
-    wrap.remove();
-    if (result.recordDeleted) card.remove();
-    refreshResultSummary();
-  } catch (e) {
-    btn.disabled = false; btn.textContent = 'この写真を削除';
-    err.textContent = '削除に失敗しました：' + e.message; err.className = 'msg ng';
-  } finally {
-    delete card.dataset.busy;
-  }
-}
-
 /* 記録（処方日）を丸ごと削除。写真はDriveのごみ箱へ移動し、シートの行も削除する */
 async function deleteRecord(card, btn) {
   const photoCount = card.querySelectorAll('.photo').length;
@@ -637,75 +638,163 @@ async function deleteRecord(card, btn) {
     delete card.dataset.busy;
   }
 }
-/* ---------- 参照：登録済みメモの編集 ---------- */
-// 表示モード：メモ（あれば）と「メモを編集」ボタン
-function showMemoView(card, box, memo) {
-  box.replaceChildren();
-  if (memo) {
-    const m = document.createElement('p'); m.className = 'memo'; m.textContent = memo;
-    box.append(m);
-  }
-  const edit = document.createElement('button');
-  edit.type = 'button'; edit.className = 'btn small sub memo-edit';
-  edit.textContent = memo ? 'メモを編集' : 'メモを追加';
-  edit.onclick = () => { if (!card.dataset.busy) showMemoEditor(card, box, memo); };
-  const err = document.createElement('div'); err.className = 'msg memo-msg';
-  box.append(edit, err);
-}
+/* ---------- 参照：記録の編集（メモの書き換え・写真の追加・削除を、保存でまとめて反映） ---------- */
+function startEdit(card) {
+  if (card.dataset.busy || card.classList.contains('editing')) return;
+  const current = card.querySelector('.memo');
+  const edit = { memo: current ? current.textContent : '', added: [] };
+  card._edit = edit;
+  card.classList.add('editing');
+  document.body.classList.add('editing'); // 編集中は右下の▲▼を隠す
 
-// 編集モード：テキスト欄・文字数・キャンセル／保存
-function showMemoEditor(card, box, memo) {
-  box.replaceChildren();
+  const panel = document.createElement('div'); panel.className = 'edit-panel';
   const input = document.createElement('textarea');
-  input.className = 'memo-input'; input.maxLength = 500; input.rows = 4; input.value = memo;
+  input.className = 'memo-input'; input.maxLength = 500; input.rows = 4; input.value = edit.memo;
+  input.placeholder = 'メモ（任意）';
   input.setAttribute('aria-label', 'メモ（500文字まで）');
   const count = document.createElement('span'); count.className = 'counter';
-  const updateCount = () => {
-    const n = input.value.length;
-    count.textContent = n + ' / ' + input.maxLength;
-    count.classList.toggle('near', n >= input.maxLength * 0.9 && n < input.maxLength);
-    count.classList.toggle('full', n >= input.maxLength);
-  };
+  const updateCount = () => renderCounter(count, input.value.length, input.maxLength);
   input.addEventListener('input', updateCount);
   updateCount();
+  const foot = document.createElement('div'); foot.className = 'memo-foot';
+  foot.append(count);
+
+  const addRow = document.createElement('div'); addRow.className = 'row add-row';
+  const cam = document.createElement('input'); cam.type = 'file'; cam.accept = 'image/*'; cam.setAttribute('capture', 'environment'); cam.hidden = true;
+  const lib = document.createElement('input'); lib.type = 'file'; lib.accept = 'image/*'; lib.multiple = true; lib.hidden = true;
+  const camBtn = document.createElement('button');
+  camBtn.type = 'button'; camBtn.className = 'btn small sub'; camBtn.textContent = '📷 写真を撮影';
+  camBtn.onclick = () => cam.click();
+  const libBtn = document.createElement('button');
+  libBtn.type = 'button'; libBtn.className = 'btn small sub'; libBtn.textContent = '🖼 写真を追加';
+  libBtn.onclick = () => lib.click();
+  addRow.append(camBtn, libBtn, cam, lib);
+  const thumbs = document.createElement('div'); thumbs.className = 'thumbs';
+  const hint = document.createElement('p'); hint.className = 'edit-hint';
+  hint.textContent = '写真を削除するときは、下の各写真の「この写真を削除」を押してください。';
+  const err = document.createElement('div'); err.className = 'msg edit-msg';
+  panel.append(input, foot, addRow, thumbs, hint, err);
+  card.querySelector('.memo-box').before(panel);
+
+  const renderEditThumbs = () => {
+    thumbs.replaceChildren();
+    edit.added.forEach((p, i) => {
+      const d = document.createElement('div'); d.className = 'thumb';
+      const im = document.createElement('img'); im.src = p.url; im.alt = '追加する写真';
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = '×';
+      b.setAttribute('aria-label', '追加する写真を取り消す');
+      b.onclick = () => { URL.revokeObjectURL(p.url); edit.added.splice(i, 1); renderEditThumbs(); };
+      d.append(im, b); thumbs.append(d);
+    });
+  };
+  const addFilesToEdit = async files => {
+    err.className = 'msg edit-msg';
+    for (const f of files) {
+      try { edit.added.push(await toJpeg(f)); }
+      catch (e) { err.textContent = e.message; err.className = 'msg edit-msg ng'; }
+    }
+    if (card.isConnected && card._edit === edit) renderEditThumbs();
+    else edit.added.forEach(p => URL.revokeObjectURL(p.url)); // 取り込み中に閉じられた
+  };
+  // 入力をリセットすると FileList が空になるため、先に配列へコピーする
+  cam.addEventListener('change', e => { addFilesToEdit(Array.from(e.target.files)); e.target.value = ''; });
+  lib.addEventListener('change', e => { addFilesToEdit(Array.from(e.target.files)); e.target.value = ''; });
+
+  const actions = document.createElement('div'); actions.className = 'edit-actions';
   const cancel = document.createElement('button');
-  cancel.type = 'button'; cancel.className = 'btn small sub'; cancel.textContent = 'キャンセル';
-  cancel.onclick = () => showMemoView(card, box, memo);
+  cancel.type = 'button'; cancel.className = 'btn sub'; cancel.textContent = 'キャンセル';
+  cancel.onclick = () => endEdit(card);
   const save = document.createElement('button');
-  save.type = 'button'; save.className = 'btn small'; save.textContent = '保存';
-  save.onclick = () => saveMemo(card, box, memo, input, save, cancel, err);
-  const row = document.createElement('div'); row.className = 'memo-foot';
-  row.append(count, cancel, save);
-  const err = document.createElement('div'); err.className = 'msg memo-msg';
-  box.append(input, row, err);
+  save.type = 'button'; save.className = 'btn edit-save'; save.textContent = '保存';
+  save.onclick = () => saveEdit(card, input, err, save);
+  actions.append(cancel, save);
+  card.append(actions);
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
-async function saveMemo(card, box, oldMemo, input, saveBtn, cancelBtn, err) {
+/* 編集を終える（追加予定の写真と削除予定の印は破棄する） */
+function endEdit(card) {
+  const edit = card._edit;
+  if (edit) edit.added.forEach(p => URL.revokeObjectURL(p.url));
+  delete card._edit;
+  card.querySelectorAll('.edit-panel, .edit-actions').forEach(el => el.remove());
+  card.querySelectorAll('.photo.removed').forEach(wrap => {
+    wrap.classList.remove('removed');
+    wrap.querySelector('.photo-toggle').textContent = 'この写真を削除';
+  });
+  card.classList.remove('editing');
+  if (!document.querySelector('.card.editing')) document.body.classList.remove('editing');
+}
+
+/* 保存後の写真を、サーバーが返した並びに合わせる（読み込み済みの写真は再利用し、追加分だけ新しく読み込む） */
+function syncPhotos(card, photoIds) {
+  const existing = new Map();
+  card.querySelectorAll('.photo').forEach(wrap => existing.set(wrap.dataset.fileId, wrap));
+  existing.forEach((wrap, id) => {
+    if (photoIds.indexOf(id) >= 0) return;
+    releasePhotoUrls(Array.from(wrap.querySelectorAll('img'), im => im.src));
+    wrap.remove();
+  });
+  if (photoIds.length) card.querySelectorAll('.empty-photo').forEach(el => el.remove());
+  const fresh = [];
+  photoIds.forEach(id => {
+    let wrap = existing.get(id);
+    if (!wrap) { wrap = buildPhoto(id); fresh.push(wrap); }
+    card.append(wrap);
+  });
+  fresh.forEach(observePhotos);
+  pumpPhotos();
+}
+
+async function saveEdit(card, input, err, saveBtn) {
   if (card.dataset.busy) return;
+  const edit = card._edit;
   const newMemo = input.value.trim();
-  if (newMemo === oldMemo) return showMemoView(card, box, oldMemo); // 変更なし
-  if (!newMemo) { // 入っているメモを空にするときだけ確認する
-    const confirmed = await askConfirm({
-      title: 'メモの削除',
-      message: 'メモを空にして保存します。\n元に戻せません。',
-      okText: '空にして保存', danger: true
-    });
-    if (!confirmed || !box.isConnected) return;
+  const memoChanged = newMemo !== edit.memo;
+  const removeIds = Array.from(card.querySelectorAll('.photo.removed'), wrap => wrap.dataset.fileId);
+  const addCount = edit.added.length;
+  if (!memoChanged && !addCount && !removeIds.length) return endEdit(card); // 変更なし
+  const remaining = card.querySelectorAll('.photo').length - removeIds.length + addCount;
+  if (removeIds.length && remaining < 1) {
+    err.textContent = '写真は1枚以上必要です。記録ごと消すときは右上の「削除」を使ってください。';
+    err.className = 'msg edit-msg ng';
+    return;
   }
+  err.className = 'msg edit-msg';
+  const confirmed = await askConfirm({
+    title: '編集内容の保存',
+    message: 'この内容で保存します。\nメモ：' + (!memoChanged ? '変更なし' : newMemo ? '変更あり' : '空にする') +
+      '\n写真の追加：' + addCount + '枚\n写真の削除：' + removeIds.length + '枚' +
+      (removeIds.length ? '（Googleドライブのごみ箱へ移動）' : ''),
+    okText: '保存する',
+    danger: removeIds.length > 0 || (memoChanged && !newMemo)
+  });
+  if (!confirmed || !card.isConnected || card._edit !== edit || card.dataset.busy) return;
+
   card.dataset.busy = '1';
-  const controls = [input, saveBtn, cancelBtn, card.querySelector('.card-del')];
-  controls.forEach(el => { if (el) el.disabled = true; });
-  saveBtn.textContent = '保存中…'; err.className = 'msg memo-msg';
+  const controls = Array.from(card.querySelectorAll('button, textarea')).filter(el => !el.disabled);
+  controls.forEach(el => { el.disabled = true; });
+  saveBtn.textContent = '保存中…';
   try {
-    const result = await call(b => b.updateMemo(card.dataset.id, newMemo));
-    showMemoView(card, box, result.memo);
+    const result = await call(b => b.updateRecord(card.dataset.id, {
+      memo: memoChanged ? newMemo : undefined,
+      addPhotos: edit.added.map(p => p.blob),
+      removePhotoIds: removeIds
+    }));
+    endEdit(card);
+    setMemoView(card, result.memo);
+    syncPhotos(card, result.photoIds);
+    if (result.trashFailed) {
+      const note = card.querySelector('.card-msg');
+      note.textContent = '保存しました。ただし、削除した写真' + result.trashFailed + '枚をGoogleドライブのごみ箱へ移せませんでした（記録からは外れています）。';
+      note.className = 'msg card-msg ng';
+    }
   } catch (e) {
-    controls.forEach(el => { if (el) el.disabled = false; });
     saveBtn.textContent = '保存';
-    err.textContent = '保存に失敗しました：' + e.message; err.className = 'msg memo-msg ng';
+    err.textContent = e.message; err.className = 'msg edit-msg ng';
   } finally {
+    controls.forEach(el => { if (el.isConnected) el.disabled = false; }); // 編集画面が閉じたあとも、残るボタン（編集・削除など）を押せるように戻す
     delete card.dataset.busy;
   }
 }
