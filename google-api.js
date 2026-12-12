@@ -473,41 +473,6 @@
     }
 
     /**
-     * 写真を1枚削除する（Driveではごみ箱へ移動）。
-     * その記録の最後の1枚だった場合は、記録（recordsの行）も削除する。
-     */
-    async function deletePhoto(fileId) {
-      if (!fileId) throw new Error('写真IDが指定されていません');
-      const db = await ensureDatabase();
-      const photos = await readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false);
-      const pc = photos.cols;
-      const index = rowIndexOf(photos.rows, pc.fileId, fileId);
-      if (index < 0) throw new Error('このアプリに登録されていない写真です');
-      const recordId = cellText(photos.rows[index][pc.id - 1]);
-
-      // 先にDriveの写真をごみ箱へ。失敗したらシートは変えず、再実行できる順序にしている
-      try {
-        await trash(fileId);
-      } catch (error) {
-        if (!(error instanceof ApiError && error.status === 404)) throw error; // すでに無い場合は行だけ削除する
-      }
-      const rowsToDelete = [{ title: PHOTOS, row: index + 2 }]; // 1行目は見出し、行番号は1始まり
-
-      let recordDeleted = false;
-      const remaining = photos.rows.filter(function (row, i) {
-        return i !== index && cellText(row[pc.id - 1]) === recordId;
-      });
-      if (!remaining.length) {
-        const records = await readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false);
-        const recordIndex = rowIndexOf(records.rows, records.cols.id, recordId);
-        if (recordIndex >= 0) rowsToDelete.push({ title: RECORDS, row: recordIndex + 2 });
-        recordDeleted = true;
-      }
-      await deleteRows(db, rowsToDelete);
-      return { recordId: recordId, recordDeleted: recordDeleted };
-    }
-
-    /**
      * 記録（処方日）を丸ごと削除する。写真はDriveのごみ箱へ移動し、photosの行とrecordsの行を削除する。
      * ごみ箱への移動が1枚でも失敗したら、シートは変えない（再実行できる）。
      */
@@ -544,26 +509,101 @@
     }
 
     /**
-     * 登録済みの記録のメモだけを書き換える（空文字ならメモを消す）。
-     * 書き換えるのはメモのセル1つだけ。処方日・登録日時・写真・IDは変わらない。保存後のメモを返す
+     * 登録済みの記録を編集する（メモの書き換え・写真の追加・写真の削除をまとめて1回で行う）。
+     * payload: { memo（省略するとメモは変更しない・空文字で消す）, addPhotos: [Blob], removePhotoIds: [ファイルID] }
+     * 処方日・登録日時・IDは変わらない。写真が0枚になる削除は拒否する（記録ごと消すときは deleteRecord）。
+     * 途中で失敗したときは、書いた行を戻し、アップロードした写真はごみ箱へ移す。
+     * 削除した写真のごみ箱移動だけは、記録の更新後に行い、失敗しても記録は更新済みとして trashFailed で知らせる。
      */
-    async function updateMemo(recordId, newMemo) {
+    async function updateRecord(recordId, payload) {
       if (!recordId) throw new Error('記録IDが指定されていません');
-      const memo = String(newMemo == null ? '' : newMemo).trim();
-      if (memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+      payload = payload || {};
+      const addPhotos = payload.addPhotos || [];
+      const removeIds = Array.from(new Set(payload.removePhotoIds || []));
+      const memoChanged = payload.memo !== undefined;
+      const memo = String(payload.memo == null ? '' : payload.memo).trim();
+      if (memoChanged && memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+
       const db = await ensureDatabase();
-      const records = await readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false);
-      const index = rowIndexOf(records.rows, records.cols.id, recordId);
-      if (index < 0) throw new Error('このアプリに登録されていない記録です');
-      const range = RECORDS + '!' + columnLetter(records.cols.memo) + (index + 2);
-      await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(range) + '?' +
-        query({ valueInputOption: 'RAW' }), { json: { values: [[memo]] } });
-      return { recordId: recordId, memo: memo };
+      const tables = await Promise.all([
+        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
+        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
+      ]);
+      const rc = tables[0].cols, pc = tables[1].cols;
+      const recordIndex = rowIndexOf(tables[0].rows, rc.id, recordId);
+      if (recordIndex < 0) throw new Error('このアプリに登録されていない記録です');
+      const oldMemo = cellText(tables[0].rows[recordIndex][rc.memo - 1]);
+
+      const own = []; // この記録の写真（シートの並び順）
+      tables[1].rows.forEach(function (row, index) {
+        if (cellText(row[pc.id - 1]) === recordId) own.push({ fileId: cellText(row[pc.fileId - 1]), row: index + 2 });
+      });
+      const removed = removeIds.map(function (fileId) {
+        const found = own.filter(function (photo) { return photo.fileId === fileId; })[0];
+        if (!found) throw new Error('この記録に登録されていない写真です');
+        return found;
+      });
+      const kept = own.filter(function (photo) { return removeIds.indexOf(photo.fileId) < 0; });
+      if (removed.length && !kept.length && !addPhotos.length) {
+        throw new Error('写真は1枚以上必要です。記録ごと消すときは「削除」を使ってください');
+      }
+
+      const files = [];
+      let photoRange = null, memoWritten = false;
+      const memoCell = RECORDS + '!' + columnLetter(rc.memo) + (recordIndex + 2);
+      try {
+        const stamp = formatStamp(deps.now());
+        for (let index = 0; index < addPhotos.length; index++) {
+          const name = recordId + '_add' + stamp + '_' + (index + 1) + '.jpg';
+          const file = await uploadPhoto(addPhotos[index], name, db.photoFolderId);
+          files.push({ id: file.id, name: name, url: file.webViewLink || '' });
+        }
+        if (files.length) {
+          photoRange = await appendRows(db.spreadsheetId, PHOTOS, files.map(function (file) {
+            return buildRow(pc, { id: recordId, fileId: file.id, name: file.name, url: file.url });
+          }));
+        }
+        if (memoChanged && memo !== oldMemo) {
+          await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(memoCell) + '?' +
+            query({ valueInputOption: 'RAW' }), { json: { values: [[memo]] } });
+          memoWritten = true;
+        }
+        if (removed.length) {
+          await deleteRows(db, removed.map(function (photo) { return { title: PHOTOS, row: photo.row }; }));
+        }
+      } catch (error) {
+        if (error instanceof SessionExpiredError) throw error;
+        let notes = '';
+        if (memoWritten) {
+          try {
+            await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(memoCell) + '?' +
+              query({ valueInputOption: 'RAW' }), { json: { values: [[oldMemo]] } });
+          } catch (e) { notes += ' メモを元に戻せませんでした：' + e.message; }
+        }
+        throw new Error('保存に失敗しました：' + error.message + (await rollback(db, files, photoRange, null)) + notes);
+      }
+
+      let trashFailed = 0;
+      for (const photo of removed) {
+        if (!photo.fileId) continue;
+        try {
+          await trash(photo.fileId);
+        } catch (error) {
+          if (error instanceof SessionExpiredError) { trashFailed++; continue; }
+          if (!(error instanceof ApiError && error.status === 404)) trashFailed++; // すでに無い場合は問題なし
+        }
+      }
+      return {
+        recordId: recordId,
+        memo: memoChanged ? memo : oldMemo,
+        photoIds: kept.map(function (photo) { return photo.fileId; }).concat(files.map(function (file) { return file.id; })),
+        trashFailed: trashFailed
+      };
     }
 
     return {
       ensureDatabase: ensureDatabase, getAccount: getAccount, save: save, search: search,
-      getPhoto: getPhoto, deletePhoto: deletePhoto, deleteRecord: deleteRecord, updateMemo: updateMemo
+      getPhoto: getPhoto, deleteRecord: deleteRecord, updateRecord: updateRecord
     };
   }
 
