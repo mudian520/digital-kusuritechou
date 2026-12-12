@@ -19,7 +19,7 @@
 
   const RECORDS = 'records';
   const PHOTOS = 'photos';
-  const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ' };
+  const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ', updated: '更新日時' };
   const PHOTO_COLUMNS = { id: 'ID', fileId: 'ファイルID', name: 'ファイル名', url: 'URL' };
 
   const DEFAULTS = {
@@ -307,6 +307,13 @@
       return range;
     }
 
+    /** 複数のセルを1回のリクエストでまとめて書き換える（文字のまま保存）。cells: [{range, values}] */
+    function writeCells(spreadsheetId, cells) {
+      return request('POST', SHEETS + '/' + spreadsheetId + '/values:batchUpdate', {
+        json: { valueInputOption: 'RAW', data: cells }
+      });
+    }
+
     function clearRange(spreadsheetId, range) {
       return request('POST', SHEETS + '/' + spreadsheetId + '/values/' + encodeURIComponent(range) + ':clear', { json: {} });
     }
@@ -375,7 +382,8 @@
           return buildRow(photoCols, { id: id, fileId: file.id, name: file.name, url: file.url });
         }));
         recordRange = await appendRows(db.spreadsheetId, RECORDS, [buildRow(recordCols, {
-          id: id, date: date, created: formatDateTime(registeredAt), memo: memo
+          id: id, date: date, created: formatDateTime(registeredAt), memo: memo,
+          updated: formatDateTime(registeredAt) // 登録時は登録日時と同じ
         })]);
         return { id: id, date: date, photoCount: files.length };
       } catch (error) {
@@ -533,6 +541,7 @@
       const recordIndex = rowIndexOf(tables[0].rows, rc.id, recordId);
       if (recordIndex < 0) throw new Error('このアプリに登録されていない記録です');
       const oldMemo = cellText(tables[0].rows[recordIndex][rc.memo - 1]);
+      const oldUpdated = cellText(tables[0].rows[recordIndex][rc.updated - 1]);
 
       const own = []; // この記録の写真（シートの並び順）
       tables[1].rows.forEach(function (row, index) {
@@ -549,8 +558,10 @@
       }
 
       const files = [];
-      let photoRange = null, memoWritten = false;
-      const memoCell = RECORDS + '!' + columnLetter(rc.memo) + (recordIndex + 2);
+      let photoRange = null, cellsWritten = false;
+      const cell = function (column) { return RECORDS + '!' + columnLetter(column) + (recordIndex + 2); };
+      const changed = (memoChanged && memo !== oldMemo) || addPhotos.length > 0 || removed.length > 0;
+      const newUpdated = formatDateTime(deps.now());
       try {
         const stamp = formatStamp(deps.now());
         for (let index = 0; index < addPhotos.length; index++) {
@@ -563,10 +574,11 @@
             return buildRow(pc, { id: recordId, fileId: file.id, name: file.name, url: file.url });
           }));
         }
-        if (memoChanged && memo !== oldMemo) {
-          await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(memoCell) + '?' +
-            query({ valueInputOption: 'RAW' }), { json: { values: [[memo]] } });
-          memoWritten = true;
+        if (changed) { // メモと更新日時は1回の書き込みで一緒に更新する（変更が無いときは更新日時も変えない）
+          const cells = [{ range: cell(rc.updated), values: [[newUpdated]] }];
+          if (memoChanged && memo !== oldMemo) cells.push({ range: cell(rc.memo), values: [[memo]] });
+          await writeCells(db.spreadsheetId, cells);
+          cellsWritten = true;
         }
         if (removed.length) {
           await deleteRows(db, removed.map(function (photo) { return { title: PHOTOS, row: photo.row }; }));
@@ -574,11 +586,13 @@
       } catch (error) {
         if (error instanceof SessionExpiredError) throw error;
         let notes = '';
-        if (memoWritten) {
+        if (cellsWritten) {
           try {
-            await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(memoCell) + '?' +
-              query({ valueInputOption: 'RAW' }), { json: { values: [[oldMemo]] } });
-          } catch (e) { notes += ' メモを元に戻せませんでした：' + e.message; }
+            await writeCells(db.spreadsheetId, [
+              { range: cell(rc.updated), values: [[oldUpdated]] },
+              { range: cell(rc.memo), values: [[oldMemo]] }
+            ]);
+          } catch (e) { notes += ' メモ・更新日時を元に戻せませんでした：' + e.message; }
         }
         throw new Error('保存に失敗しました：' + error.message + (await rollback(db, files, photoRange, null)) + notes);
       }
