@@ -273,7 +273,19 @@ function updateMemoCount() {
   $('memoClear').disabled = length === 0;                              // 空のときは押せない
 }
 function clearMemo() { $('memo').value = ''; updateMemoCount(); }
-function memoClearClick() { clearMemo(); $('memo').focus(); }
+async function memoClearClick() {
+  const length = $('memo').value.length;
+  if (!length) return;
+  const confirmed = await askConfirm({
+    title: 'メモのクリア',
+    message: '入力中のメモ（' + length + '文字）を消します。\nこの操作は元に戻せません。',
+    okText: 'クリアする',
+    danger: true
+  });
+  if (!confirmed) return;
+  clearMemo();
+  $('memo').focus();
+}
 $('memo').addEventListener('input', updateMemoCount);
 
 /* ---------- 画像取り込み ---------- */
