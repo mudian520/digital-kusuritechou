@@ -39,7 +39,6 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .memo { margin:10px 0 0; padding:10px 12px; background:var(--bg); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; }
 .card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
 .card-title { flex:1; min-width:0; }
-.card-head .card-del { flex:none; width:auto; margin-top:0; padding:8px 14px; min-height:40px; }
 .card-msg { margin-top:8px; }
 .card h3 { margin:0 0 2px; font-size:17px; }
 .card small { color:#777; word-break:break-all; }
@@ -70,11 +69,23 @@ footer a { color:var(--main); }
 
 /* メモの文字数 */
 .memo-box { margin-top:10px; }
+.memo-box:empty { display:none; }
 .memo-box .memo { margin-top:0; }
-.memo-box .memo-edit { display:block; margin:8px 0 0 auto; flex:none; padding:8px 16px; min-height:40px; }
-.memo-box .memo-input { margin-top:0; }
-.memo-box .memo-foot .btn { flex:none; padding:8px 16px; min-height:40px; }
-.memo-box .memo-msg { margin-top:8px; }
+.card-ops { display:flex; gap:8px; flex:none; }
+.card-ops .btn { flex:none; width:auto; margin-top:0; padding:8px 14px; min-height:40px; }
+.edit-panel { margin-top:10px; }
+.edit-panel .memo-input { margin-top:0; }
+.edit-panel .add-row { margin-top:4px; }
+.edit-panel .add-row .btn { padding:8px 10px; min-height:40px; }
+.edit-hint { margin:10px 0 0; color:#777; font-size:13px; }
+.edit-msg { margin-top:10px; }
+.card.editing .memo-box { display:none; }
+.card.editing { border-color:var(--main); }
+.card:not(.editing) .photo-toggle { display:none; }
+.photo.removed .ph, .photo.removed img { opacity:.3; }
+.photo.removed { outline:2px solid #c23b3b; outline-offset:2px; border-radius:8px; }
+.edit-actions { position:sticky; bottom:0; display:flex; gap:10px; margin:12px -12px -12px; padding:12px; background:#fff; border-top:1px solid var(--line); border-radius:0 0 11px 11px; z-index:5; }
+body.editing .fab { display:none !important; }
 .memo-foot { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin-top:6px; }
 .counter { font-size:13px; color:#777; }
 .memo-foot .memo-clear { flex:none; margin-top:0; padding:8px 16px; min-height:40px; }
