@@ -42,7 +42,10 @@
 
     <label for="memo">メモ（任意）</label>
     <textarea id="memo" maxlength="500" rows="3" placeholder="例：病院名、症状、薬の注意点など"></textarea>
-    <div class="counter" id="memoCount" aria-live="off">0 / 500</div>
+    <div class="memo-foot">
+      <span class="counter" id="memoCount" aria-live="off">0 / 500</span>
+      <button class="btn small sub memo-clear" type="button" id="memoClear" onclick="memoClearClick()" disabled>クリア</button>
+    </div>
 
     <button class="btn full mt" id="saveBtn" type="button" onclick="save()">保存する</button>
     <div class="msg" id="regMsg"></div>
@@ -267,8 +270,10 @@ function updateMemoCount() {
   count.textContent = length + ' / ' + max;
   count.classList.toggle('near', length >= max * 0.9 && length < max); // 9割を超えたら注意
   count.classList.toggle('full', length >= max);                        // 上限に達した
+  $('memoClear').disabled = length === 0;                              // 空のときは押せない
 }
 function clearMemo() { $('memo').value = ''; updateMemoCount(); }
+function memoClearClick() { clearMemo(); $('memo').focus(); }
 $('memo').addEventListener('input', updateMemoCount);
 
 /* ---------- 画像取り込み ---------- */
