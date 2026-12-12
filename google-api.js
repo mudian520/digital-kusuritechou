@@ -352,12 +352,18 @@
       });
     }
 
+    /** メモの前後の空白を除き、文字数の上限を確認する（未指定は空） */
+    function normalizeMemo(value) {
+      const memo = String(value == null ? '' : value).trim();
+      if (memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+      return memo;
+    }
+
     async function save(payload) {
       const date = String(payload.date || '');
       if (!isValidDate(date)) throw new Error('有効な処方日を指定してください');
       if (!Array.isArray(payload.photos) || !payload.photos.length) throw new Error('写真を1枚以上追加してください');
-      const memo = String(payload.memo == null ? '' : payload.memo).trim();
-      if (memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+      const memo = normalizeMemo(payload.memo);
 
       const db = await ensureDatabase();
       const tables = await Promise.all([
@@ -368,6 +374,7 @@
 
       // ID：YKT-＋登録日時（yyyyMMddHHmmss）＋ランダム英数字。登録日時の列も同じ時刻にする
       const registeredAt = deps.now();
+      const registeredText = formatDateTime(registeredAt);
       const id = 'YKT-' + formatStamp(registeredAt) + '-' + deps.uuid();
       const files = [];
       let photoRange = null, recordRange = null;
@@ -382,8 +389,8 @@
           return buildRow(photoCols, { id: id, fileId: file.id, name: file.name, url: file.url });
         }));
         recordRange = await appendRows(db.spreadsheetId, RECORDS, [buildRow(recordCols, {
-          id: id, date: date, created: formatDateTime(registeredAt), memo: memo,
-          updated: formatDateTime(registeredAt) // 登録時は登録日時と同じ
+          id: id, date: date, created: registeredText, memo: memo,
+          updated: registeredText // 登録時は登録日時と同じ
         })]);
         return { id: id, date: date, photoCount: files.length };
       } catch (error) {
@@ -473,11 +480,23 @@
       return request('GET', DRIVE + '/' + encodeURIComponent(fileId) + '?' + query({ alt: 'media' }), { as: 'blob', timeoutMs: 90000 });
     }
 
-    function rowIndexOf(rows, column, text) {
-      for (let i = 0; i < rows.length; i++) {
-        if (cellText(rows[i][column - 1]) === text) return i;
-      }
-      return -1;
+    /**
+     * 記録1件と、その写真の行を読む（削除・編集で共通）。
+     * 返り値: { rc, pc（列番号）, row（記録の行の値）, rowNumber（記録の行番号・1始まり）, photos: [{fileId, row}]（シートの並び順） }
+     */
+    async function loadRecord(db, recordId) {
+      const tables = await Promise.all([
+        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
+        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
+      ]);
+      const rc = tables[0].cols, pc = tables[1].cols;
+      const index = tables[0].rows.findIndex(function (row) { return cellText(row[rc.id - 1]) === recordId; });
+      if (index < 0) throw new Error('このアプリに登録されていない記録です');
+      const photos = [];
+      tables[1].rows.forEach(function (row, i) {
+        if (cellText(row[pc.id - 1]) === recordId) photos.push({ fileId: cellText(row[pc.fileId - 1]), row: i + 2 });
+      });
+      return { rc: rc, pc: pc, row: tables[0].rows[index], rowNumber: index + 2, photos: photos };
     }
 
     /**
@@ -487,20 +506,8 @@
     async function deleteRecord(recordId) {
       if (!recordId) throw new Error('記録IDが指定されていません');
       const db = await ensureDatabase();
-      const tables = await Promise.all([
-        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
-        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
-      ]);
-      const recordIndex = rowIndexOf(tables[0].rows, tables[0].cols.id, recordId);
-      if (recordIndex < 0) throw new Error('このアプリに登録されていない記録です');
-
-      const pc = tables[1].cols;
-      const photoRows = [];
-      tables[1].rows.forEach(function (row, index) {
-        if (cellText(row[pc.id - 1]) === recordId) {
-          photoRows.push({ fileId: cellText(row[pc.fileId - 1]), row: index + 2 });
-        }
-      });
+      const record = await loadRecord(db, recordId);
+      const photoRows = record.photos;
 
       for (const photo of photoRows) {
         if (!photo.fileId) continue;
@@ -512,7 +519,7 @@
       }
       await deleteRows(db, photoRows.map(function (photo) {
         return { title: PHOTOS, row: photo.row };
-      }).concat([{ title: RECORDS, row: recordIndex + 2 }]));
+      }).concat([{ title: RECORDS, row: record.rowNumber }]));
       return { recordId: recordId, photoCount: photoRows.length };
     }
 
@@ -529,24 +536,14 @@
       const addPhotos = payload.addPhotos || [];
       const removeIds = Array.from(new Set(payload.removePhotoIds || []));
       const memoChanged = payload.memo !== undefined;
-      const memo = String(payload.memo == null ? '' : payload.memo).trim();
-      if (memoChanged && memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+      const memo = normalizeMemo(payload.memo);
 
       const db = await ensureDatabase();
-      const tables = await Promise.all([
-        readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false),
-        readTable(db.spreadsheetId, PHOTOS, PHOTO_COLUMNS, false)
-      ]);
-      const rc = tables[0].cols, pc = tables[1].cols;
-      const recordIndex = rowIndexOf(tables[0].rows, rc.id, recordId);
-      if (recordIndex < 0) throw new Error('このアプリに登録されていない記録です');
-      const oldMemo = cellText(tables[0].rows[recordIndex][rc.memo - 1]);
-      const oldUpdated = cellText(tables[0].rows[recordIndex][rc.updated - 1]);
+      const record = await loadRecord(db, recordId);
+      const rc = record.rc, pc = record.pc, own = record.photos;
+      const oldMemo = cellText(record.row[rc.memo - 1]);
+      const oldUpdated = cellText(record.row[rc.updated - 1]);
 
-      const own = []; // この記録の写真（シートの並び順）
-      tables[1].rows.forEach(function (row, index) {
-        if (cellText(row[pc.id - 1]) === recordId) own.push({ fileId: cellText(row[pc.fileId - 1]), row: index + 2 });
-      });
       const removed = removeIds.map(function (fileId) {
         const found = own.filter(function (photo) { return photo.fileId === fileId; })[0];
         if (!found) throw new Error('この記録に登録されていない写真です');
@@ -559,11 +556,12 @@
 
       const files = [];
       let photoRange = null, cellsWritten = false;
-      const cell = function (column) { return RECORDS + '!' + columnLetter(column) + (recordIndex + 2); };
+      const cell = function (column) { return RECORDS + '!' + columnLetter(column) + record.rowNumber; };
       const changed = (memoChanged && memo !== oldMemo) || addPhotos.length > 0 || removed.length > 0;
-      const newUpdated = formatDateTime(deps.now());
+      const now = deps.now();
+      const newUpdated = formatDateTime(now);
       try {
-        const stamp = formatStamp(deps.now());
+        const stamp = formatStamp(now);
         for (let index = 0; index < addPhotos.length; index++) {
           const name = recordId + '_add' + stamp + '_' + (index + 1) + '.jpg';
           const file = await uploadPhoto(addPhotos[index], name, db.photoFolderId);
@@ -623,10 +621,7 @@
 
   const api = {
     createBackend: createBackend,
-    SessionExpiredError: SessionExpiredError,
-    ApiError: ApiError,
-    DEFAULTS: DEFAULTS,
-    formatDate: formatDate
+    SessionExpiredError: SessionExpiredError
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.KusuriApi = api;
