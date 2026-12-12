@@ -69,6 +69,12 @@ footer a { color:var(--main); }
 .btn.danger-fill { background:#c0392b; color:#fff; border:1px solid #c0392b; }
 
 /* メモの文字数 */
+.memo-box { margin-top:10px; }
+.memo-box .memo { margin-top:0; }
+.memo-box .memo-edit { display:block; margin:8px 0 0 auto; flex:none; padding:8px 16px; min-height:40px; }
+.memo-box .memo-input { margin-top:0; }
+.memo-box .memo-foot .btn { flex:none; padding:8px 16px; min-height:40px; }
+.memo-box .memo-msg { margin-top:8px; }
 .memo-foot { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin-top:6px; }
 .counter { font-size:13px; color:#777; }
 .memo-foot .memo-clear { flex:none; margin-top:0; padding:8px 16px; min-height:40px; }
