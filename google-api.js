@@ -10,6 +10,7 @@
   'use strict';
 
   const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+  const ABOUT = 'https://www.googleapis.com/drive/v3/about';
   const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
   const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
   const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -152,6 +153,13 @@
       if (response.status === 204) return null;
       const text = await response.text();
       return text ? JSON.parse(text) : null;
+    }
+
+    /** 接続中のGoogleアカウント（表示用）。drive.fileの範囲で取得できる */
+    async function getAccount() {
+      const data = await request('GET', ABOUT + '?' + query({ fields: 'user(displayName,emailAddress)' }));
+      const user = (data && data.user) || {};
+      return { name: user.displayName || '', email: user.emailAddress || '' };
     }
 
     /* ----- Drive：フォルダ・スプレッドシートの準備 ----- */
@@ -536,7 +544,7 @@
     }
 
     return {
-      ensureDatabase: ensureDatabase, save: save, search: search,
+      ensureDatabase: ensureDatabase, getAccount: getAccount, save: save, search: search,
       getPhoto: getPhoto, deletePhoto: deletePhoto, deleteRecord: deleteRecord
     };
   }
