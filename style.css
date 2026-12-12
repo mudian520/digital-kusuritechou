@@ -1,8 +1,12 @@
 :root { --main:#0f62e0; --bg:#f3f6fb; --text:#222; --line:#d7e0ee; }
 * { box-sizing:border-box; }
 body { margin:0; font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--text); }
-header { background:var(--main); color:#fff; padding:14px 16px; min-height:56px; font-size:18px; font-weight:bold; display:flex; justify-content:space-between; align-items:center; }
-header button { background:none; border:1px solid #fff; color:#fff; border-radius:6px; padding:4px 10px; font-size:13px; display:none; }
+header { background:var(--main); color:#fff; padding:14px 16px; min-height:56px; font-size:18px; font-weight:bold; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; row-gap:6px; }
+header .title { flex:none; }
+.hdr-right { display:flex; align-items:center; justify-content:flex-end; gap:8px; max-width:100%; margin-left:auto; } /* 幅が足りないときは次の行に回る */
+.account { min-width:0; max-width:60vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:normal; opacity:.95; }
+.account[hidden] { display:none; }
+header button { flex:none; background:none; border:1px solid #fff; color:#fff; border-radius:6px; padding:4px 10px; font-size:13px; display:none; }
 nav { display:none; background:#fff; border-bottom:1px solid var(--line); }
 nav button { flex:1; padding:14px; border:0; background:none; font-size:16px; border-bottom:3px solid transparent; }
 nav button.active { color:var(--main); border-bottom-color:var(--main); font-weight:bold; }
