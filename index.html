@@ -496,10 +496,9 @@ function render(list) {
     head.append(title, delRecord);
     const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
     card.append(head, recordErr);
-    if (r.memo) {
-      const m = document.createElement('p'); m.className = 'memo'; m.textContent = r.memo;
-      card.append(m);
-    }
+    const memoBox = document.createElement('div'); memoBox.className = 'memo-box';
+    showMemoView(card, memoBox, r.memo);
+    card.append(memoBox);
     if (!r.photoIds.length) {
       const none = document.createElement('p'); none.className = 'empty-photo';
       none.textContent = '写真はありません';
@@ -638,6 +637,79 @@ async function deleteRecord(card, btn) {
     delete card.dataset.busy;
   }
 }
+/* ---------- 参照：登録済みメモの編集 ---------- */
+// 表示モード：メモ（あれば）と「メモを編集」ボタン
+function showMemoView(card, box, memo) {
+  box.replaceChildren();
+  if (memo) {
+    const m = document.createElement('p'); m.className = 'memo'; m.textContent = memo;
+    box.append(m);
+  }
+  const edit = document.createElement('button');
+  edit.type = 'button'; edit.className = 'btn small sub memo-edit';
+  edit.textContent = memo ? 'メモを編集' : 'メモを追加';
+  edit.onclick = () => { if (!card.dataset.busy) showMemoEditor(card, box, memo); };
+  const err = document.createElement('div'); err.className = 'msg memo-msg';
+  box.append(edit, err);
+}
+
+// 編集モード：テキスト欄・文字数・キャンセル／保存
+function showMemoEditor(card, box, memo) {
+  box.replaceChildren();
+  const input = document.createElement('textarea');
+  input.className = 'memo-input'; input.maxLength = 500; input.rows = 4; input.value = memo;
+  input.setAttribute('aria-label', 'メモ（500文字まで）');
+  const count = document.createElement('span'); count.className = 'counter';
+  const updateCount = () => {
+    const n = input.value.length;
+    count.textContent = n + ' / ' + input.maxLength;
+    count.classList.toggle('near', n >= input.maxLength * 0.9 && n < input.maxLength);
+    count.classList.toggle('full', n >= input.maxLength);
+  };
+  input.addEventListener('input', updateCount);
+  updateCount();
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.className = 'btn small sub'; cancel.textContent = 'キャンセル';
+  cancel.onclick = () => showMemoView(card, box, memo);
+  const save = document.createElement('button');
+  save.type = 'button'; save.className = 'btn small'; save.textContent = '保存';
+  save.onclick = () => saveMemo(card, box, memo, input, save, cancel, err);
+  const row = document.createElement('div'); row.className = 'memo-foot';
+  row.append(count, cancel, save);
+  const err = document.createElement('div'); err.className = 'msg memo-msg';
+  box.append(input, row, err);
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function saveMemo(card, box, oldMemo, input, saveBtn, cancelBtn, err) {
+  if (card.dataset.busy) return;
+  const newMemo = input.value.trim();
+  if (newMemo === oldMemo) return showMemoView(card, box, oldMemo); // 変更なし
+  if (!newMemo) { // 入っているメモを空にするときだけ確認する
+    const confirmed = await askConfirm({
+      title: 'メモの削除',
+      message: 'メモを空にして保存します。\n元に戻せません。',
+      okText: '空にして保存', danger: true
+    });
+    if (!confirmed || !box.isConnected) return;
+  }
+  card.dataset.busy = '1';
+  const controls = [input, saveBtn, cancelBtn, card.querySelector('.card-del')];
+  controls.forEach(el => { if (el) el.disabled = true; });
+  saveBtn.textContent = '保存中…'; err.className = 'msg memo-msg';
+  try {
+    const result = await call(b => b.updateMemo(card.dataset.id, newMemo));
+    showMemoView(card, box, result.memo);
+  } catch (e) {
+    controls.forEach(el => { if (el) el.disabled = false; });
+    saveBtn.textContent = '保存';
+    err.textContent = '保存に失敗しました：' + e.message; err.className = 'msg memo-msg ng';
+  } finally {
+    delete card.dataset.busy;
+  }
+}
+
 /* 件数表示と空表示を、現在の検索結果に合わせる */
 function refreshResultSummary() {
   const cards = $('results').querySelectorAll('.card').length;
