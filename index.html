@@ -63,12 +63,23 @@
     <div class="row">
       <div class="field">
         <label for="startMonth">開始月</label>
-        <input type="month" id="startMonth">
+        <div class="clearable">
+          <input type="month" id="startMonth">
+          <button class="clear-x" type="button" aria-label="開始月を消す" onclick="clearField('startMonth')" hidden>×</button>
+        </div>
       </div>
       <div class="field">
         <label for="endMonth">終了月</label>
-        <input type="month" id="endMonth">
+        <div class="clearable">
+          <input type="month" id="endMonth">
+          <button class="clear-x" type="button" aria-label="終了月を消す" onclick="clearField('endMonth')" hidden>×</button>
+        </div>
       </div>
+    </div>
+    <label for="memoQuery">メモ</label>
+    <div class="clearable">
+      <input type="search" id="memoQuery" maxlength="100" placeholder="メモに含まれる言葉（空白で複数指定）" enterkeyhint="search" autocomplete="off">
+      <button class="clear-x" type="button" aria-label="メモの条件を消す" onclick="clearField('memoQuery')" hidden>×</button>
     </div>
     <label for="sortKey">並び順</label>
     <select id="sortKey" onchange="applySort()">
@@ -128,6 +139,7 @@ let idleTimer = null;
 /* ---------- 共通 ---------- */
 const $ = id => document.getElementById(id);
 function msg(id, text, ok) { const el = $(id); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'ng'); }
+function warn(id, text) { const el = $(id); el.textContent = text; el.className = 'msg warn'; }
 function hideMsg(id) { const el = $(id); el.textContent = ''; el.className = 'msg'; }
 function pad2(n) { return ('0' + n).slice(-2); }
 function todayStr() {
@@ -397,12 +409,27 @@ async function save() {
   }
 }
 
-/* ---------- 参照：処方日の開始月〜終了月で検索 ---------- */
-function setDefaultMonths() {
+/* ---------- 参照：開始月・終了月・メモで検索（条件はすべて省略できる。全部省略すると全件） ---------- */
+const CONDITION_IDS = ['startMonth', 'endMonth', 'memoQuery'];
+// 入力があるときだけ、各条件の「×」（消すボタン）を出す
+function syncClearButtons() {
+  CONDITION_IDS.forEach(id => { $(id).parentElement.querySelector('.clear-x').hidden = !$(id).value; });
+}
+function clearField(id) {
+  $(id).value = '';
+  syncClearButtons();
+  $(id).focus();
+}
+CONDITION_IDS.forEach(id => ['input', 'change'].forEach(type => $(id).addEventListener(type, syncClearButtons)));
+$('memoQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+// 初期値：年月は当月、メモは空
+function resetConditions() {
   $('startMonth').value = currentMonthStr();
   $('endMonth').value = currentMonthStr();
+  $('memoQuery').value = '';
+  syncClearButtons();
 }
-setDefaultMonths();
+resetConditions();
 
 function resetResults() {
   searchGeneration++;
@@ -417,23 +444,23 @@ function resetResults() {
   updateFab();
 }
 function clearSearch() {
-  setDefaultMonths();
+  resetConditions();
   $('sortKey').value = 'date-desc';
   resetResults();
 }
 async function search() {
-  const start = $('startMonth').value, end = $('endMonth').value;
+  const start = $('startMonth').value, end = $('endMonth').value, keyword = $('memoQuery').value.trim();
   resetResults(); // 前回の結果は常に破棄（条件と表示内容がずれないように）
-  if (!isMonth(start) || !isMonth(end)) return msg('searchMsg', '開始月と終了月を入力してください', false);
-  if (start > end) return msg('searchMsg', '開始月は終了月以前にしてください', false);
+  if ((start && !isMonth(start)) || (end && !isMonth(end))) return msg('searchMsg', '開始月と終了月は、年月で入力してください', false);
+  if (start && end && start > end) return msg('searchMsg', '開始月は終了月以前にしてください', false);
 
   const generation = searchGeneration;
   $('sp').style.display = 'block';
   try {
-    const list = await call(b => b.search(start, end));
+    const result = await call(b => b.search(start, end, keyword));
     if (generation !== searchGeneration) return;
     $('sp').style.display = 'none';
-    render(list);
+    render(result);
   } catch (e) {
     if (generation !== searchGeneration) return;
     $('sp').style.display = 'none';
@@ -482,10 +509,10 @@ function pumpPhotos() {
 /* 記録1件分のカード（処方日・ID・登録日時・メモ・写真）を作る。編集・削除ボタンは右上 */
 function buildCard(r) {
   const card = document.createElement('div'); card.className = 'card';
-  card.dataset.id = r.id; card.dataset.date = r.date; card.dataset.created = r.created || '';
+  card.dataset.id = r.id; card.dataset.created = r.created || '';
   const head = document.createElement('div'); head.className = 'card-head';
   const title = document.createElement('div'); title.className = 'card-title';
-  const h = document.createElement('h3'); h.textContent = '処方日：' + r.date;
+  const h = document.createElement('h3');
   const s = document.createElement('small'); s.textContent = 'ID: ' + r.id;
   title.append(h, s);
   if (r.created) {
@@ -495,17 +522,16 @@ function buildCard(r) {
   const ops = document.createElement('div'); ops.className = 'card-ops';
   const editBtn = document.createElement('button');
   editBtn.type = 'button'; editBtn.className = 'btn small sub card-edit'; editBtn.textContent = '編集';
-  editBtn.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を編集');
   editBtn.onclick = () => startEdit(card);
   const delRecord = document.createElement('button');
   delRecord.type = 'button'; delRecord.className = 'btn small danger card-del'; delRecord.textContent = '削除';
-  delRecord.setAttribute('aria-label', '処方日 ' + r.date + ' の記録を削除');
   delRecord.onclick = () => deleteRecord(card, delRecord);
   ops.append(editBtn, delRecord);
   head.append(title, ops);
   const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
   const memoBox = document.createElement('div'); memoBox.className = 'memo-box';
   card.append(head, recordErr, memoBox);
+  setDate(card, r.date);
   setMemoView(card, r.memo);
   if (!r.photoIds.length) {
     const none = document.createElement('p'); none.className = 'empty-photo';
@@ -514,6 +540,14 @@ function buildCard(r) {
   }
   r.photoIds.forEach(fid => card.append(buildPhoto(fid)));
   return card;
+}
+
+/* 処方日の表示を更新する（並べ替え用の値・ボタンの読み上げ名も合わせる） */
+function setDate(card, date) {
+  card.dataset.date = date;
+  card.querySelector('h3').textContent = '処方日：' + date;
+  card.querySelector('.card-edit').setAttribute('aria-label', '処方日 ' + date + ' の記録を編集');
+  card.querySelector('.card-del').setAttribute('aria-label', '処方日 ' + date + ' の記録を削除');
 }
 
 function setMemoView(card, memo) {
@@ -550,16 +584,21 @@ function observePhotos(root) {
   });
 }
 
-function render(list) {
-  const res = $('results');
+let searchTotal = 0; // 条件に合った全件数（表示は上限まで）
+function render(result) {
+  const res = $('results'), list = result.records;
+  searchTotal = result.total;
   if (!list.length) return showEmpty();
-  $('count').textContent = list.length + '件';
-  $('count').hidden = false;
+  if (result.total > list.length) {
+    warn('searchMsg', '該当する記録が' + result.total + '件あります。表示は処方日が新しい順の' + list.length +
+      '件までです。年月やメモの条件を入力して絞り込み、もう一度検索してください。');
+  }
   list.forEach(r => {
     const card = buildCard(r);
     res.append(card);
     observePhotos(card);
   });
+  updateCount();
   applySort();
   pumpPhotos();
   updateFab();
@@ -636,6 +675,7 @@ async function deleteRecord(card, btn) {
     releasePhotoUrls(Array.from(card.querySelectorAll('img'), im => im.src));
     endEdit(card); // 編集中に削除した場合も、編集中の印と追加予定の写真を片付ける
     card.remove();
+    searchTotal--;
     refreshResultSummary();
   } catch (e) {
     buttons.forEach(b => { b.disabled = false; });
@@ -649,15 +689,19 @@ async function deleteRecord(card, btn) {
 function startEdit(card) {
   if (card.dataset.busy || card.classList.contains('editing')) return;
   const current = card.querySelector('.memo');
-  const edit = { memo: current ? current.textContent : '', added: [] };
+  const edit = { date: card.dataset.date, memo: current ? current.textContent : '', added: [] };
   card._edit = edit;
   card.classList.add('editing');
   document.body.classList.add('editing'); // 編集中は右下の▲▼を隠す
 
   const panel = document.createElement('div'); panel.className = 'edit-panel';
+  const dateLabel = document.createElement('label'); dateLabel.textContent = '処方日';
+  const dateInput = document.createElement('input');
+  dateInput.type = 'date'; dateInput.className = 'edit-date'; dateInput.value = edit.date;
+  dateLabel.append(dateInput);
+  const memoLabel = document.createElement('label'); memoLabel.textContent = 'メモ（任意）';
   const input = document.createElement('textarea');
   input.className = 'memo-input'; input.maxLength = 500; input.rows = 4; input.value = edit.memo;
-  input.placeholder = 'メモ（任意）';
   input.setAttribute('aria-label', 'メモ（500文字まで）');
   const count = document.createElement('span'); count.className = 'counter';
   const updateCount = () => renderCounter(count, input.value.length, input.maxLength);
@@ -680,7 +724,7 @@ function startEdit(card) {
   const hint = document.createElement('p'); hint.className = 'edit-hint';
   hint.textContent = '写真を削除するときは、下の各写真の「この写真を削除」を押してください。';
   const err = document.createElement('div'); err.className = 'msg edit-msg';
-  panel.append(input, foot, addRow, thumbs, hint, err);
+  panel.append(dateLabel, memoLabel, input, foot, addRow, thumbs, hint, err);
   card.querySelector('.memo-box').before(panel);
 
   const renderEditThumbs = () => renderThumbList(thumbs, edit.added, '追加する写真を取り消す', renderEditThumbs);
@@ -702,7 +746,7 @@ function startEdit(card) {
   cancel.onclick = () => endEdit(card);
   const save = document.createElement('button');
   save.type = 'button'; save.className = 'btn edit-save'; save.textContent = '保存';
-  save.onclick = () => saveEdit(card, input, err, save);
+  save.onclick = () => saveEdit(card, dateInput, input, err, save);
   actions.append(cancel, save);
   card.append(actions);
   input.focus();
@@ -743,14 +787,20 @@ function syncPhotos(card, photoIds) {
   pumpPhotos();
 }
 
-async function saveEdit(card, input, err, saveBtn) {
+async function saveEdit(card, dateInput, input, err, saveBtn) {
   if (card.dataset.busy) return;
   const edit = card._edit;
+  const newDate = dateInput.value;
+  if (!newDate) {
+    err.textContent = '処方日を入力してください。'; err.className = 'msg edit-msg ng';
+    return;
+  }
+  const dateChanged = newDate !== edit.date;
   const newMemo = input.value.trim();
   const memoChanged = newMemo !== edit.memo;
   const removeIds = Array.from(card.querySelectorAll('.photo.removed'), wrap => wrap.dataset.fileId);
   const addCount = edit.added.length;
-  if (!memoChanged && !addCount && !removeIds.length) return endEdit(card); // 変更なし
+  if (!dateChanged && !memoChanged && !addCount && !removeIds.length) return endEdit(card); // 変更なし
   const remaining = card.querySelectorAll('.photo').length - removeIds.length + addCount;
   if (removeIds.length && remaining < 1) {
     err.textContent = '写真は1枚以上必要です。記録ごと消すときは右上の「削除」を使ってください。';
@@ -760,7 +810,7 @@ async function saveEdit(card, input, err, saveBtn) {
   err.className = 'msg edit-msg';
   const confirmed = await askConfirm({
     title: '編集内容の保存',
-    message: 'この内容で保存します。\nメモ：' + (!memoChanged ? '変更なし' : newMemo ? '変更あり' : '空にする') +
+    message: 'この内容で保存します。\n処方日：' + (dateChanged ? edit.date + ' → ' + newDate : '変更なし') + '\nメモ：' + (!memoChanged ? '変更なし' : newMemo ? '変更あり' : '空にする') +
       '\n写真の追加：' + addCount + '枚\n写真の削除：' + removeIds.length + '枚' +
       (removeIds.length ? '（Googleドライブのごみ箱へ移動）' : ''),
     okText: '保存する',
@@ -774,13 +824,16 @@ async function saveEdit(card, input, err, saveBtn) {
   saveBtn.textContent = '保存中…';
   try {
     const result = await call(b => b.updateRecord(card.dataset.id, {
+      date: dateChanged ? newDate : undefined,
       memo: memoChanged ? newMemo : undefined,
       addPhotos: edit.added.map(p => p.blob),
       removePhotoIds: removeIds
     }));
     endEdit(card);
+    setDate(card, result.date);
     setMemoView(card, result.memo);
     syncPhotos(card, result.photoIds);
+    if (dateChanged) { applySort(); card.scrollIntoView({ block: 'nearest' }); } // 並び順を保つ（動いた記録が見える位置に）
     if (result.trashFailed) {
       const note = card.querySelector('.card-msg');
       note.textContent = '保存しました。ただし、削除した写真' + result.trashFailed + '枚をGoogleドライブのごみ箱へ移せませんでした（記録からは外れています）。';
@@ -796,10 +849,14 @@ async function saveEdit(card, input, err, saveBtn) {
 }
 
 /* 件数表示と空表示を、現在の検索結果に合わせる */
+function updateCount() {
+  const shown = $('results').querySelectorAll('.card').length;
+  $('count').textContent = searchTotal > shown ? searchTotal + '件中 ' + shown + '件を表示' : (shown || searchTotal) + '件';
+  $('count').hidden = false;
+}
 function refreshResultSummary() {
-  const cards = $('results').querySelectorAll('.card').length;
-  if (!cards) return showEmpty();
-  $('count').textContent = cards + '件';
+  if (!$('results').querySelector('.card')) return showEmpty();
+  updateCount();
   updateFab();
 }
 function showEmpty() {
