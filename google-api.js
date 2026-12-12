@@ -543,9 +543,27 @@
       return { recordId: recordId, photoCount: photoRows.length };
     }
 
+    /**
+     * 登録済みの記録のメモだけを書き換える（空文字ならメモを消す）。
+     * 書き換えるのはメモのセル1つだけ。処方日・登録日時・写真・IDは変わらない。保存後のメモを返す
+     */
+    async function updateMemo(recordId, newMemo) {
+      if (!recordId) throw new Error('記録IDが指定されていません');
+      const memo = String(newMemo == null ? '' : newMemo).trim();
+      if (memo.length > config.maxMemoLength) throw new Error('メモは' + config.maxMemoLength + '文字以内にしてください');
+      const db = await ensureDatabase();
+      const records = await readTable(db.spreadsheetId, RECORDS, RECORD_COLUMNS, false);
+      const index = rowIndexOf(records.rows, records.cols.id, recordId);
+      if (index < 0) throw new Error('このアプリに登録されていない記録です');
+      const range = RECORDS + '!' + columnLetter(records.cols.memo) + (index + 2);
+      await request('PUT', SHEETS + '/' + db.spreadsheetId + '/values/' + encodeURIComponent(range) + '?' +
+        query({ valueInputOption: 'RAW' }), { json: { values: [[memo]] } });
+      return { recordId: recordId, memo: memo };
+    }
+
     return {
       ensureDatabase: ensureDatabase, getAccount: getAccount, save: save, search: search,
-      getPhoto: getPhoto, deletePhoto: deletePhoto, deleteRecord: deleteRecord
+      getPhoto: getPhoto, deletePhoto: deletePhoto, deleteRecord: deleteRecord, updateMemo: updateMemo
     };
   }
 
