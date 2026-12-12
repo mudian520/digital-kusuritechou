@@ -18,6 +18,8 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .btn { flex:1; padding:14px; font-size:16px; border:0; border-radius:10px; background:var(--main); color:#fff; font-weight:bold; }
 .btn.sub { background:#fff; color:var(--main); border:1px solid var(--main); }
 .btn.full { display:block; width:100%; }
+.link-btn { display:block; margin:14px auto 0; padding:10px 14px; min-height:44px; background:none; border:0; color:var(--main); font:inherit; font-size:15px; text-decoration:underline; cursor:pointer; }
+.link-btn:disabled { opacity:.5; cursor:default; }
 .btn.small { padding:10px; font-size:14px; margin-top:8px; }
 .btn.danger { background:#fff; color:#c0392b; border:1px solid #c0392b; }
 .btn:disabled { opacity:.5; }
