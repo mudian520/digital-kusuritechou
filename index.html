@@ -23,6 +23,7 @@
   <section id="login" class="active">
     <p>Googleアカウントでログインすると、<br>あなたのGoogleドライブとスプレッドシートに<br>お薬手帳のデータを保存します。</p>
     <button class="btn full" id="connectBtn" type="button" onclick="connectGoogle()">Googleアカウントで接続</button>
+    <button class="link-btn" id="switchBtn" type="button" onclick="connectGoogle(true)">別のアカウントで接続</button>
     <div class="msg" id="loginMsg"></div>
   </section>
 
@@ -144,7 +145,13 @@ function getToken() {
   return accessToken;
 }
 
-function connectGoogle() {
+function setConnecting(busy) {
+  $('connectBtn').disabled = busy;
+  $('switchBtn').disabled = busy;
+}
+
+// switchAccount=true のときは、Googleのアカウント選択画面を必ず表示する
+function connectGoogle(switchAccount) {
   hideMsg('loginMsg');
   if (!/^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$/.test(GOOGLE_CLIENT_ID)) {
     return msg('loginMsg', 'GOOGLE_CLIENT_IDが設定されていません。公開設定を確認してください。', false);
@@ -157,12 +164,12 @@ function connectGoogle() {
       client_id: GOOGLE_CLIENT_ID, scope: SCOPE, callback: onToken, error_callback: onTokenError
     });
   }
-  $('connectBtn').disabled = true;
-  tokenClient.requestAccessToken({ prompt: '' });
+  setConnecting(true);
+  tokenClient.requestAccessToken({ prompt: switchAccount === true ? 'select_account' : '' });
 }
 
 function onTokenError(error) {
-  $('connectBtn').disabled = false;
+  setConnecting(false);
   const type = error && error.type;
   msg('loginMsg', type === 'popup_closed' ? '認証画面が閉じられました。もう一度接続してください。'
     : type === 'popup_failed_to_open' ? '認証画面を開けませんでした。ポップアップを許可して、もう一度接続してください。'
@@ -171,11 +178,11 @@ function onTokenError(error) {
 
 async function onToken(response) {
   if (response.error) {
-    $('connectBtn').disabled = false;
+    setConnecting(false);
     return msg('loginMsg', '接続に失敗しました：' + (response.error_description || response.error), false);
   }
   if (!google.accounts.oauth2.hasGrantedAllScopes(response, SCOPE)) {
-    $('connectBtn').disabled = false;
+    setConnecting(false);
     return msg('loginMsg', 'Googleドライブへのアクセスを許可してください（このアプリが作成したファイルだけを扱います）', false);
   }
   accessToken = response.access_token;
@@ -191,7 +198,7 @@ async function onToken(response) {
     await sessionBackend.ensureDatabase(); // フォルダ・スプレッドシートの準備
   } catch (e) {
     accessToken = null;
-    $('connectBtn').disabled = false;
+    setConnecting(false);
     return msg('loginMsg', '接続に失敗しました：' + e.message, false);
   }
   backend = sessionBackend;
@@ -255,7 +262,7 @@ function lock(message, keepPending, ok) {
   $('logoutBtn').style.display = 'none';
   ['reg', 'ref'].forEach(n => $(n).classList.remove('active'));
   $('login').classList.add('active');
-  $('connectBtn').disabled = false;
+  setConnecting(false);
   updateFab();
   if (message) msg('loginMsg', message, !!ok);
 }
