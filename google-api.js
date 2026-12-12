@@ -26,7 +26,8 @@
     folderName: 'お薬手帳',
     photoFolderName: '写真',
     spreadsheetName: 'お薬手帳DB',
-    maxMemoLength: 500
+    maxMemoLength: 500,
+    maxResults: 100 // 検索で返す最大件数（超えたら total で知らせる）
   };
 
   /** アクセストークンが無い・期限切れ・Google側で無効になった */
@@ -429,14 +430,27 @@
       return request('PATCH', DRIVE + '/' + encodeURIComponent(fileId) + '?' + query({ fields: 'id' }), { json: { trashed: true } });
     }
 
-    /* ----- 検索（処方日の開始月〜終了月） ----- */
+    /* ----- 検索（処方日の開始月〜終了月・メモ） ----- */
 
-    async function search(startMonth, endMonth) {
-      if (!isValidMonth(startMonth) || !isValidMonth(endMonth)) throw new Error('開始月と終了月を指定してください');
-      if (startMonth > endMonth) throw new Error('開始月は終了月以前にしてください');
+    /** 全角・半角や大文字・小文字の違いを無視して比べられるようにする */
+    function foldText(value) { return cellText(value).normalize('NFKC').toLowerCase(); }
+
+    /**
+     * 条件で記録を探す。条件はすべて省略できる（省略した条件は使わない。全部省略すると全件）。
+     * - startMonth / endMonth：処方日の範囲（'yyyy-MM'。片方だけでもよい）
+     * - keyword：メモに含まれる言葉。空白で区切って複数指定すると、すべてを含む記録だけ（全角・半角、大文字・小文字は区別しない）
+     * 返り値: { records（処方日が新しい順で、最大 maxResults 件）, total（該当した全件数）, limit（maxResults） }
+     */
+    async function search(startMonth, endMonth, keyword) {
+      startMonth = startMonth || ''; endMonth = endMonth || '';
+      if ((startMonth && !isValidMonth(startMonth)) || (endMonth && !isValidMonth(endMonth))) {
+        throw new Error('開始月と終了月は、年月で指定してください');
+      }
+      if (startMonth && endMonth && startMonth > endMonth) throw new Error('開始月は終了月以前にしてください');
+      const words = foldText(keyword).split(/\s+/).filter(Boolean);
       // 日付は yyyy-MM-dd 形式の文字列比較で範囲判定できる
-      const from = startMonth + '-01';
-      const to = endMonth + '-31';
+      const from = startMonth ? startMonth + '-01' : '';
+      const to = endMonth ? endMonth + '-31' : '\uffff';
 
       const db = await ensureDatabase();
       const tables = await Promise.all([
@@ -445,7 +459,7 @@
       ]);
       const rc = tables[0].cols, pc = tables[1].cols;
 
-      const records = tables[0].rows.map(function (row) {
+      const matched = tables[0].rows.map(function (row) {
         return {
           id: cellText(row[rc.id - 1]),
           date: normalizeDate(row[rc.date - 1]),
@@ -453,9 +467,15 @@
           memo: cellText(row[rc.memo - 1])
         };
       }).filter(function (record) {
-        return record.id && record.date >= from && record.date <= to;
+        if (!record.id || record.date < from || record.date > to) return false;
+        if (!record.date && (startMonth || endMonth)) return false; // 年月で絞るときは、処方日が空の記録は除く
+        const memo = foldText(record.memo);
+        return words.every(function (word) { return memo.indexOf(word) >= 0; });
+      }).sort(function (a, b) {
+        return a.date === b.date ? (a.created < b.created ? 1 : -1) : (a.date < b.date ? 1 : -1);
       });
-      if (!records.length) return [];
+      const records = matched.slice(0, config.maxResults);
+      if (!records.length) return { records: [], total: matched.length, limit: config.maxResults };
 
       const photosById = {};
       tables[1].rows.forEach(function (row) {
@@ -463,13 +483,8 @@
         if (!id) return;
         (photosById[id] = photosById[id] || []).push(cellText(row[pc.fileId - 1]));
       });
-
-      return records.map(function (record) {
-        record.photoIds = photosById[record.id] || [];
-        return record;
-      }).sort(function (a, b) {
-        return a.date === b.date ? (a.created < b.created ? 1 : -1) : (a.date < b.date ? 1 : -1);
-      });
+      records.forEach(function (record) { record.photoIds = photosById[record.id] || []; });
+      return { records: records, total: matched.length, limit: config.maxResults };
     }
 
     /* ----- 写真の取得・削除 ----- */
@@ -524,9 +539,10 @@
     }
 
     /**
-     * 登録済みの記録を編集する（メモの書き換え・写真の追加・写真の削除をまとめて1回で行う）。
-     * payload: { memo（省略するとメモは変更しない・空文字で消す）, addPhotos: [Blob], removePhotoIds: [ファイルID] }
-     * 処方日・登録日時・IDは変わらない。写真が0枚になる削除は拒否する（記録ごと消すときは deleteRecord）。
+     * 登録済みの記録を編集する（処方日・メモの書き換え、写真の追加・削除をまとめて1回で行う）。
+     * payload: { date（省略すると処方日は変更しない）, memo（省略するとメモは変更しない・空文字で消す）,
+     *           addPhotos: [Blob], removePhotoIds: [ファイルID] }
+     * 登録日時・IDは変わらない。写真が0枚になる削除は拒否する（記録ごと消すときは deleteRecord）。
      * 途中で失敗したときは、書いた行を戻し、アップロードした写真はごみ箱へ移す。
      * 削除した写真のごみ箱移動だけは、記録の更新後に行い、失敗しても記録は更新済みとして trashFailed で知らせる。
      */
@@ -537,11 +553,13 @@
       const removeIds = Array.from(new Set(payload.removePhotoIds || []));
       const memoChanged = payload.memo !== undefined;
       const memo = normalizeMemo(payload.memo);
+      if (payload.date !== undefined && !isValidDate(String(payload.date))) throw new Error('有効な処方日を指定してください');
 
       const db = await ensureDatabase();
       const record = await loadRecord(db, recordId);
       const rc = record.rc, pc = record.pc, own = record.photos;
       const oldMemo = cellText(record.row[rc.memo - 1]);
+      const oldDate = normalizeDate(record.row[rc.date - 1]);
       const oldUpdated = cellText(record.row[rc.updated - 1]);
 
       const removed = removeIds.map(function (fileId) {
@@ -557,9 +575,14 @@
       const files = [];
       let photoRange = null, cellsWritten = false;
       const cell = function (column) { return RECORDS + '!' + columnLetter(column) + record.rowNumber; };
-      const changed = (memoChanged && memo !== oldMemo) || addPhotos.length > 0 || removed.length > 0;
       const now = deps.now();
-      const newUpdated = formatDateTime(now);
+      const date = payload.date === undefined ? oldDate : String(payload.date);
+      // 書き換えるセル（元の値も持っておき、失敗したら戻す）。処方日・メモは変わったときだけ
+      const edits = [];
+      if (date !== oldDate) edits.push({ column: rc.date, value: date, old: cellText(record.row[rc.date - 1]) });
+      if (memoChanged && memo !== oldMemo) edits.push({ column: rc.memo, value: memo, old: oldMemo });
+      const changed = edits.length > 0 || addPhotos.length > 0 || removed.length > 0;
+      if (changed) edits.push({ column: rc.updated, value: formatDateTime(now), old: oldUpdated }); // 変更が無ければ更新日時も変えない
       try {
         const stamp = formatStamp(now);
         for (let index = 0; index < addPhotos.length; index++) {
@@ -572,10 +595,8 @@
             return buildRow(pc, { id: recordId, fileId: file.id, name: file.name, url: file.url });
           }));
         }
-        if (changed) { // メモと更新日時は1回の書き込みで一緒に更新する（変更が無いときは更新日時も変えない）
-          const cells = [{ range: cell(rc.updated), values: [[newUpdated]] }];
-          if (memoChanged && memo !== oldMemo) cells.push({ range: cell(rc.memo), values: [[memo]] });
-          await writeCells(db.spreadsheetId, cells);
+        if (changed) { // 処方日・メモ・更新日時は1回の書き込みでまとめて更新する
+          await writeCells(db.spreadsheetId, edits.map(function (edit) { return { range: cell(edit.column), values: [[edit.value]] }; }));
           cellsWritten = true;
         }
         if (removed.length) {
@@ -586,11 +607,8 @@
         let notes = '';
         if (cellsWritten) {
           try {
-            await writeCells(db.spreadsheetId, [
-              { range: cell(rc.updated), values: [[oldUpdated]] },
-              { range: cell(rc.memo), values: [[oldMemo]] }
-            ]);
-          } catch (e) { notes += ' メモ・更新日時を元に戻せませんでした：' + e.message; }
+            await writeCells(db.spreadsheetId, edits.map(function (edit) { return { range: cell(edit.column), values: [[edit.old]] }; }));
+          } catch (e) { notes += ' 処方日・メモ・更新日時を元に戻せませんでした：' + e.message; }
         }
         throw new Error('保存に失敗しました：' + error.message + (await rollback(db, files, photoRange, null)) + notes);
       }
@@ -607,6 +625,7 @@
       }
       return {
         recordId: recordId,
+        date: date,
         memo: memoChanged ? memo : oldMemo,
         photoIds: kept.map(function (photo) { return photo.fileId; }).concat(files.map(function (file) { return file.id; })),
         trashFailed: trashFailed

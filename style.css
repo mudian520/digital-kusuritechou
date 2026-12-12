@@ -16,7 +16,7 @@ section.active { display:block; }
 label { display:block; font-weight:bold; margin:16px 0 6px; }
 select { display:block; width:100%; min-height:48px; padding:12px; font-size:16px; font-family:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; color:inherit; -webkit-appearance:none; appearance:none; background-image:linear-gradient(45deg,transparent 50%,#555 50%),linear-gradient(135deg,#555 50%,transparent 50%); background-position:calc(100% - 20px) 50%,calc(100% - 14px) 50%; background-size:6px 6px; background-repeat:no-repeat; padding-right:36px; }
 textarea { display:block; width:100%; padding:12px; font-size:16px; font-family:inherit; line-height:1.5; border:1px solid var(--line); border-radius:8px; background:#fff; resize:vertical; -webkit-appearance:none; appearance:none; }
-input[type=date], input[type=month] { display:block; width:100%; min-height:48px; padding:12px; font-size:16px; font-family:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; -webkit-appearance:none; appearance:none; }
+input[type=date], input[type=month], input[type=search] { display:block; width:100%; min-height:48px; padding:12px; font-size:16px; font-family:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; -webkit-appearance:none; appearance:none; }
 .row { display:flex; gap:10px; }
 .field { flex:1; min-width:0; }
 .btn { flex:1; padding:14px; font-size:16px; border:0; border-radius:10px; background:var(--main); color:#fff; font-weight:bold; }
@@ -35,6 +35,7 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .msg { margin-top:14px; padding:12px; border-radius:8px; display:none; }
 .msg.ok { display:block; background:#e3f5ee; color:#14634f; }
 .msg.ng { display:block; background:#fdeaea; color:#a12b2b; }
+.msg.warn { display:block; background:#fff4e0; color:#8a5300; }
 .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:14px; }
 .memo { margin:10px 0 0; padding:10px 12px; background:var(--bg); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; }
 .card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
@@ -73,6 +74,9 @@ footer a { color:var(--main); }
 .card-ops { display:flex; gap:8px; flex:none; }
 .card-ops .btn { flex:none; width:auto; margin-top:0; padding:8px 14px; min-height:40px; }
 .edit-panel { margin-top:10px; }
+.edit-panel label { margin:12px 0 6px; }
+.edit-panel > label:first-child { margin-top:0; }
+.edit-panel .edit-date { margin-top:6px; font-weight:normal; }
 .edit-panel .memo-input { margin-top:0; }
 .edit-panel .add-row { margin-top:4px; }
 .edit-panel .add-row .btn { padding:8px 10px; min-height:40px; }
@@ -91,3 +95,11 @@ body.editing .fab { display:none !important; }
 .memo-foot .memo-clear:disabled { opacity:.4; }
 .counter.near { color:#b9770e; }
 .counter.full { color:#c0392b; font-weight:bold; }
+
+/* 検索条件の入力欄：入力があるときだけ右端に「×」を出す */
+.clearable { position:relative; }
+.clearable input { padding-right:44px; }
+.clearable input::-webkit-search-cancel-button { display:none; }
+.clearable input[type=month]::-webkit-calendar-picker-indicator { margin-right:30px; }
+.clear-x { position:absolute; right:2px; top:50%; transform:translateY(-50%); width:44px; height:44px; border:0; background:none; color:#777; font-size:22px; line-height:1; }
+.clear-x[hidden] { display:none; }
