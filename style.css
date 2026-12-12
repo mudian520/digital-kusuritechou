@@ -46,7 +46,6 @@ input[type=date], input[type=month] { display:block; width:100%; min-height:48px
 .card img { display:block; width:100%; border-radius:8px; border:1px solid var(--line); }
 .photo { margin-top:10px; }
 .ph { padding:30px; text-align:center; color:#999; background:#edf1f8; border-radius:8px; }
-.photo .msg { margin-top:8px; }
 .empty-photo { margin:10px 0 0; color:#777; font-size:14px; }
 .empty { text-align:center; color:#777; margin-top:30px; }
 .count { margin:16px 0 0; color:#555; font-size:14px; }

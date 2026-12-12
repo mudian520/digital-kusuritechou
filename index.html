@@ -343,19 +343,24 @@ async function addFiles(files) {
   renderThumbs();
 }
 // 入力をリセットすると FileList が空になるため、先に配列へコピーする
-$('cam').addEventListener('change', e => { addFiles(Array.from(e.target.files)); e.target.value = ''; });
-$('lib').addEventListener('change', e => { addFiles(Array.from(e.target.files)); e.target.value = ''; });
-function renderThumbs() {
-  const box = $('thumbs'); box.innerHTML = '';
-  pending.forEach((p, i) => {
+function onFilesPicked(input, handler) {
+  input.addEventListener('change', e => { handler(Array.from(e.target.files)); e.target.value = ''; });
+}
+onFilesPicked($('cam'), addFiles);
+onFilesPicked($('lib'), addFiles);
+/* 追加する写真のサムネイル一覧（登録画面・編集画面で共通）。×で取り消せる */
+function renderThumbList(box, photos, label, onChange) {
+  box.replaceChildren();
+  photos.forEach((p, i) => {
     const d = document.createElement('div'); d.className = 'thumb';
     const im = document.createElement('img'); im.src = p.url; im.alt = '';
     const b = document.createElement('button'); b.type = 'button'; b.textContent = '×';
-    b.setAttribute('aria-label', '写真を削除');
-    b.onclick = () => { URL.revokeObjectURL(p.url); pending.splice(i, 1); renderThumbs(); };
+    b.setAttribute('aria-label', label);
+    b.onclick = () => { URL.revokeObjectURL(p.url); photos.splice(i, 1); onChange(); };
     d.append(im, b); box.append(d);
   });
 }
+function renderThumbs() { renderThumbList($('thumbs'), pending, '写真を削除', renderThumbs); }
 function clearPending() {
   pending.forEach(photo => URL.revokeObjectURL(photo.url));
   pending = [];
@@ -404,6 +409,7 @@ function resetResults() {
   photoQueue.length = 0;
   if (photoObserver) photoObserver.disconnect();
   releasePhotoUrls(Array.from(photoUrls));
+  $('results').querySelectorAll('.card.editing').forEach(endEdit); // 編集中のカードも片付ける（追加予定の写真を解放）
   $('results').replaceChildren();
   $('count').hidden = true;
   $('sp').style.display = 'none';
@@ -628,6 +634,7 @@ async function deleteRecord(card, btn) {
   try {
     await call(b => b.deleteRecord(card.dataset.id));
     releasePhotoUrls(Array.from(card.querySelectorAll('img'), im => im.src));
+    endEdit(card); // 編集中に削除した場合も、編集中の印と追加予定の写真を片付ける
     card.remove();
     refreshResultSummary();
   } catch (e) {
@@ -676,17 +683,7 @@ function startEdit(card) {
   panel.append(input, foot, addRow, thumbs, hint, err);
   card.querySelector('.memo-box').before(panel);
 
-  const renderEditThumbs = () => {
-    thumbs.replaceChildren();
-    edit.added.forEach((p, i) => {
-      const d = document.createElement('div'); d.className = 'thumb';
-      const im = document.createElement('img'); im.src = p.url; im.alt = '追加する写真';
-      const b = document.createElement('button'); b.type = 'button'; b.textContent = '×';
-      b.setAttribute('aria-label', '追加する写真を取り消す');
-      b.onclick = () => { URL.revokeObjectURL(p.url); edit.added.splice(i, 1); renderEditThumbs(); };
-      d.append(im, b); thumbs.append(d);
-    });
-  };
+  const renderEditThumbs = () => renderThumbList(thumbs, edit.added, '追加する写真を取り消す', renderEditThumbs);
   const addFilesToEdit = async files => {
     err.className = 'msg edit-msg';
     for (const f of files) {
@@ -696,9 +693,8 @@ function startEdit(card) {
     if (card.isConnected && card._edit === edit) renderEditThumbs();
     else edit.added.forEach(p => URL.revokeObjectURL(p.url)); // 取り込み中に閉じられた
   };
-  // 入力をリセットすると FileList が空になるため、先に配列へコピーする
-  cam.addEventListener('change', e => { addFilesToEdit(Array.from(e.target.files)); e.target.value = ''; });
-  lib.addEventListener('change', e => { addFilesToEdit(Array.from(e.target.files)); e.target.value = ''; });
+  onFilesPicked(cam, addFilesToEdit);
+  onFilesPicked(lib, addFilesToEdit);
 
   const actions = document.createElement('div'); actions.className = 'edit-actions';
   const cancel = document.createElement('button');
@@ -724,7 +720,7 @@ function endEdit(card) {
     wrap.querySelector('.photo-toggle').textContent = 'この写真を削除';
   });
   card.classList.remove('editing');
-  if (!document.querySelector('.card.editing')) document.body.classList.remove('editing');
+  document.body.classList.toggle('editing', document.querySelector('.card.editing') !== null);
 }
 
 /* 保存後の写真を、サーバーが返した並びに合わせる（読み込み済みの写真は再利用し、追加分だけ新しく読み込む） */
