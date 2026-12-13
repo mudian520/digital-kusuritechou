@@ -9,6 +9,9 @@
 <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0f62e0">
+<!-- 通信先・読み込み元をこのサイトとGoogleだけに限る（万一の不正なスクリプトからデータが外へ出にくくする）。
+     画面内のスクリプトを使っているため script-src / style-src に 'unsafe-inline' が必要 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src 'self' https://www.googleapis.com https://sheets.googleapis.com https://accounts.google.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://accounts.google.com; frame-src https://accounts.google.com; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -75,6 +78,7 @@
       <input type="search" id="memoQuery" maxlength="100" placeholder="メモに含まれる言葉（空白で複数指定）" enterkeyhint="search" autocomplete="off">
       <button class="clear-x" type="button" aria-label="メモの条件を消す" onclick="clearMemoQuery()" hidden>×</button>
     </div>
+    <label class="check"><input type="checkbox" id="onlyDeleted"> 削除済みの記録だけを表示</label>
     <label for="sortKey">並び順</label>
     <select id="sortKey" onchange="applySort()">
       <option value="date-desc">処方日が新しい順</option>
@@ -90,6 +94,7 @@
     <div id="sp">読み込み中…</div>
     <p class="count" id="count" hidden></p>
     <div id="results"></div>
+    <div id="moreBox" hidden><button class="btn sub full" type="button" id="moreBtn" onclick="showMore()">もっと見る</button></div>
   </section>
 </main>
 <footer><a href="privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a></footer>
@@ -104,6 +109,20 @@
       <button class="btn" type="button" id="modalOk">OK</button>
     </div>
   </div>
+</div>
+
+<!-- 写真の拡大表示（一覧の写真をタップ。ピンチで拡大・縮小できる） -->
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-label="写真の拡大表示">
+  <div class="viewer-bar">
+    <span id="viewerPos"></span>
+    <button type="button" id="viewerClose" aria-label="閉じる">×</button>
+  </div>
+  <div class="viewer-stage" id="viewerStage">
+    <img id="viewerImg" alt="お薬手帳の写真（拡大）" hidden>
+    <p id="viewerMsg"></p>
+  </div>
+  <button class="viewer-nav prev" type="button" id="viewerPrev" aria-label="前の写真">‹</button>
+  <button class="viewer-nav next" type="button" id="viewerNext" aria-label="次の写真">›</button>
 </div>
 
 <!-- 検索結果の上下移動 -->
@@ -121,6 +140,8 @@ const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID';
 /* このアプリが作成したファイル・フォルダだけを扱う権限 */
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const MAX_SIDE = 1600, QUALITY = 0.85;   // 写真の最大辺(px)・JPEG品質
+const THUMB_SIDE = 480, THUMB_QUALITY = 0.7; // 一覧用サムネイルの最大辺・品質
+const PAGE_SIZE = 30;                    // 一覧で一度に表示する件数
 const SESSION_MS = 30 * 60 * 1000;       // 無操作がこの時間続いたら接続を終了
 
 let accessToken = null, tokenExpiresAt = 0, tokenClient = null, backend = null;
@@ -329,17 +350,23 @@ function loadImage(file) {
     img.src = url;
   });
 }
+function canvasBlob(img, maxSide, quality) {
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const context = c.getContext('2d');
+  if (!context) return Promise.resolve(null);
+  context.drawImage(img, 0, 0, c.width, c.height);
+  return new Promise(resolve => c.toBlob(resolve, 'image/jpeg', quality));
+}
+/* 選んだ写真をJPEGにする。一覧用の小さなサムネイルも一緒に作る（作れなくても本体は保存できる） */
 async function toJpeg(file) {
   const img = await loadImage(file);
-  const s = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-  const c = document.createElement('canvas');
-  c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
-  const context = c.getContext('2d');
-  if (!context) throw new Error('画像を処理できませんでした');
-  context.drawImage(img, 0, 0, c.width, c.height);
-  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', QUALITY));
+  const blob = await canvasBlob(img, MAX_SIDE, QUALITY);
   if (!blob) throw new Error('画像をJPEGに変換できませんでした');
-  return { blob: blob, url: URL.createObjectURL(blob) };
+  let thumb = null;
+  try { thumb = await canvasBlob(img, THUMB_SIDE, THUMB_QUALITY); } catch (e) { thumb = null; }
+  return { blob: blob, thumb: thumb, url: URL.createObjectURL(blob) };
 }
 async function addFiles(files) {
   hideMsg('regMsg');
@@ -389,7 +416,7 @@ async function save() {
   const btn = $('saveBtn'); btn.disabled = true; btn.textContent = '保存中…';
   try {
     const result = await call(b => b.save({
-      date: date, memo: $('memo').value, photos: pending.map(photo => photo.blob)
+      date: date, memo: $('memo').value, photos: pending.map(photo => ({ blob: photo.blob, thumb: photo.thumb }))
     }));
     msg('regMsg', '保存しました（ID: ' + result.id + ' / ' + result.photoCount + '枚）', true);
     clearPending();
@@ -418,29 +445,39 @@ function resetConditions() {
   $('startMonth').value = currentMonthStr();
   $('endMonth').value = currentMonthStr();
   $('memoQuery').value = '';
+  $('onlyDeleted').checked = false;
   syncMemoClear();
 }
 resetConditions();
+
+let allRecords = [];       // 条件に合った記録すべて（選んだ並び順）
+let shownCount = 0;        // そのうち、画面に出した件数（先頭から）
+let searchDeleted = false; // 直近の検索が「削除済みだけ」か
+let lastSortKey = $('sortKey').value;
 
 function resetResults() {
   searchGeneration++;
   photoQueue.length = 0;
   if (photoObserver) photoObserver.disconnect();
+  closeViewer();
   releasePhotoUrls(Array.from(photoUrls));
   $('results').querySelectorAll('.card.editing').forEach(endEdit); // 編集中のカードも片付ける（追加予定の写真を解放）
   $('results').replaceChildren();
+  allRecords = []; shownCount = 0;
   $('count').hidden = true;
+  $('moreBox').hidden = true;
   $('sp').style.display = 'none';
   hideMsg('searchMsg');
   updateFab();
 }
 function clearSearch() {
   resetConditions();
-  $('sortKey').value = 'date-desc';
+  $('sortKey').value = 'date-desc'; lastSortKey = 'date-desc';
   resetResults();
 }
 async function search() {
   const start = $('startMonth').value, end = $('endMonth').value, keyword = $('memoQuery').value.trim();
+  const onlyDeleted = $('onlyDeleted').checked;
   resetResults(); // 前回の結果は常に破棄（条件と表示内容がずれないように）
   if ((start && !isMonth(start)) || (end && !isMonth(end))) return msg('searchMsg', '開始月と終了月は、年月で入力してください', false);
   if (start && end && start > end) return msg('searchMsg', '開始月は終了月以前にしてください', false);
@@ -448,10 +485,11 @@ async function search() {
   const generation = searchGeneration;
   $('sp').style.display = 'block';
   try {
-    const result = await call(b => b.search(start, end, keyword));
+    const list = await call(b => b.search(start, end, keyword, { deleted: onlyDeleted }));
     if (generation !== searchGeneration) return;
     $('sp').style.display = 'none';
-    render(result);
+    searchDeleted = onlyDeleted;
+    render(list);
   } catch (e) {
     if (generation !== searchGeneration) return;
     $('sp').style.display = 'none';
@@ -483,12 +521,16 @@ function pumpPhotos() {
     const ph = photoQueue.shift();
     if (!ph.isConnected) continue;
     photoActive++;
-    call(b => b.getPhoto(ph.dataset.fileId))
+    call(b => b.getPhoto(ph.dataset.loadId))
       .then(blob => {
         if (!ph.isConnected) return;
         const im = document.createElement('img');
-        im.alt = 'お薬手帳の写真';
+        im.alt = 'お薬手帳の写真（タップで拡大）';
         im.src = URL.createObjectURL(blob);
+        im.tabIndex = 0; im.setAttribute('role', 'button');
+        const wrap = ph.closest('.photo');
+        im.onclick = () => openViewer(wrap);
+        im.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openViewer(wrap); } };
         photoUrls.add(im.src);
         ph.replaceWith(im);
       })
@@ -497,10 +539,13 @@ function pumpPhotos() {
   }
 }
 
-/* 記録1件分のカード（処方日・ID・登録日時・メモ・写真）を作る。編集・削除ボタンは右上 */
+/* 記録1件分のカード（処方日・ID・登録日時・メモ・写真）を作る。ボタンは右上。
+   通常の記録は「編集・削除」、削除済みの記録は「元に戻す・完全に削除」 */
 function buildCard(r) {
   const card = document.createElement('div'); card.className = 'card';
   card.dataset.id = r.id; card.dataset.created = r.created || '';
+  const deleted = !!r.deleted;
+  if (deleted) card.classList.add('deleted');
   const head = document.createElement('div'); head.className = 'card-head';
   const title = document.createElement('div'); title.className = 'card-title';
   const h = document.createElement('h3');
@@ -510,14 +555,22 @@ function buildCard(r) {
     const c = document.createElement('small'); c.className = 'created'; c.textContent = '登録日時：' + r.created;
     title.append(c);
   }
+  if (deleted) {
+    const d = document.createElement('small'); d.className = 'created deleted-at'; d.textContent = '削除済み：' + r.deleted;
+    title.append(d);
+  }
   const ops = document.createElement('div'); ops.className = 'card-ops';
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button'; editBtn.className = 'btn small sub card-edit'; editBtn.textContent = '編集';
-  editBtn.onclick = () => startEdit(card);
-  const delRecord = document.createElement('button');
-  delRecord.type = 'button'; delRecord.className = 'btn small danger card-del'; delRecord.textContent = '削除';
-  delRecord.onclick = () => deleteRecord(card, delRecord);
-  ops.append(editBtn, delRecord);
+  const makeBtn = (text, cls, handler) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn small ' + cls; b.textContent = text;
+    b.onclick = () => handler(card, b);
+    return b;
+  };
+  if (deleted) {
+    ops.append(makeBtn('元に戻す', 'sub card-restore', restoreRecord), makeBtn('完全に削除', 'danger card-purge', purgeRecord));
+  } else {
+    ops.append(makeBtn('編集', 'sub card-edit', c => startEdit(c)), makeBtn('削除', 'danger card-del', deleteRecord));
+  }
   head.append(title, ops);
   const recordErr = document.createElement('div'); recordErr.className = 'msg card-msg';
   const memoBox = document.createElement('div'); memoBox.className = 'memo-box';
@@ -529,7 +582,9 @@ function buildCard(r) {
     none.textContent = '写真はありません';
     card.append(none);
   }
-  r.photoIds.forEach(fid => card.append(buildPhoto(fid)));
+  const grid = document.createElement('div'); grid.className = 'photos';
+  r.photoIds.forEach((fid, i) => grid.append(buildPhoto(fid, (r.thumbIds || [])[i])));
+  card.append(grid);
   return card;
 }
 
@@ -537,8 +592,11 @@ function buildCard(r) {
 function setDate(card, date) {
   card.dataset.date = date;
   card.querySelector('h3').textContent = '処方日：' + date;
-  card.querySelector('.card-edit').setAttribute('aria-label', '処方日 ' + date + ' の記録を編集');
-  card.querySelector('.card-del').setAttribute('aria-label', '処方日 ' + date + ' の記録を削除');
+  const labels = { '.card-edit': '編集', '.card-del': '削除', '.card-restore': '元に戻す', '.card-purge': '完全に削除' };
+  Object.keys(labels).forEach(sel => {
+    const button = card.querySelector(sel);
+    if (button) button.setAttribute('aria-label', '処方日 ' + date + ' の記録を' + (labels[sel] === '編集' ? '編集' : labels[sel]));
+  });
 }
 
 function setMemoView(card, memo) {
@@ -550,19 +608,22 @@ function setMemoView(card, memo) {
   }
 }
 
-/* 写真1枚分。「この写真を削除」は編集中だけ表示され、押すと削除予定の印が付く（保存するまで実際には消えない） */
-function buildPhoto(fileId) {
+/* 写真1枚分。一覧にはサムネイル（無い古い写真は元の写真）を出し、タップで拡大する。
+   「削除」は編集中だけ表示され、押すと削除予定の印が付く（保存するまで実際には消えない） */
+function buildPhoto(fileId, thumbId) {
   const wrap = document.createElement('div'); wrap.className = 'photo';
-  wrap.dataset.fileId = fileId;
+  wrap.dataset.fileId = fileId; wrap.dataset.thumbId = thumbId || '';
   const ph = document.createElement('div'); ph.className = 'ph';
-  ph.textContent = '写真を読み込み中…';
-  ph.dataset.fileId = fileId;
+  ph.textContent = '読み込み中…';
+  ph.dataset.loadId = thumbId || fileId;
   // 読み込みに失敗した写真も削除できるよう、すべての写真に付ける
   const toggle = document.createElement('button');
-  toggle.type = 'button'; toggle.className = 'btn small danger full photo-toggle'; toggle.textContent = 'この写真を削除';
+  toggle.type = 'button'; toggle.className = 'btn small danger full photo-toggle'; toggle.textContent = '削除';
+  toggle.setAttribute('aria-label', 'この写真を削除');
   toggle.onclick = () => {
     const marked = wrap.classList.toggle('removed');
-    toggle.textContent = marked ? '削除を取り消す' : 'この写真を削除';
+    toggle.textContent = marked ? '取消' : '削除';
+    toggle.setAttribute('aria-label', marked ? '写真の削除を取り消す' : 'この写真を削除');
   };
   wrap.append(ph, toggle);
   return wrap;
@@ -575,36 +636,72 @@ function observePhotos(root) {
   });
 }
 
-let searchTotal = 0; // 条件に合った全件数（表示は上限まで）
-function render(result) {
-  const res = $('results'), list = result.records;
-  searchTotal = result.total;
+/* ---------- 一覧：全件を持ち、30件ずつ表示 ---------- */
+function recOf(id) { return allRecords.find(r => r.id === id); }
+
+function sortRecords() {
+  const [key, dir] = $('sortKey').value.split('-');
+  const sign = dir === 'asc' ? 1 : -1;
+  const second = key === 'date' ? 'created' : 'date';
+  const cmp = (a, b, k) => ((a[k] || '') < (b[k] || '') ? -1 : (a[k] || '') > (b[k] || '') ? 1 : 0);
+  allRecords.sort((a, b) => sign * (cmp(a, b, key) || cmp(a, b, second)) || cmp(a, b, 'id'));
+}
+
+function render(list) {
+  allRecords = list;
+  shownCount = 0;
   if (!list.length) return showEmpty();
-  if (result.total > list.length) {
-    warn('searchMsg', '該当する記録が' + result.total + '件あります。表示は処方日が新しい順の' + list.length +
-      '件までです。年月やメモの条件を入力して絞り込み、もう一度検索してください。');
+  sortRecords();
+  if (list.length > PAGE_SIZE) {
+    warn('searchMsg', '該当する記録が' + list.length + '件あります。' + PAGE_SIZE + '件ずつ表示します。' +
+      '年月やメモの条件を入力すると、絞り込めます。');
   }
-  list.forEach(r => {
+  showMore();
+}
+
+/* 次の30件（count を指定すると、その件数）を、いま表示している分の続きに追加する */
+function showMore(count) {
+  const res = $('results');
+  allRecords.slice(shownCount, shownCount + (count || PAGE_SIZE)).forEach(r => {
     const card = buildCard(r);
     res.append(card);
     observePhotos(card);
   });
+  shownCount = Math.min(allRecords.length, shownCount + (count || PAGE_SIZE));
   updateCount();
-  applySort();
   pumpPhotos();
   updateFab();
 }
 
-/* 表示中のカードを選んだ並び順に並べ替える（読み込み済みの写真や削除結果はそのまま） */
-function applySort() {
-  const [key, dir] = $('sortKey').value.split('-');
-  const sign = dir === 'asc' ? 1 : -1;
-  const second = key === 'date' ? 'created' : 'date';
-  const cmp = (a, b, k) => (a.dataset[k] < b.dataset[k] ? -1 : a.dataset[k] > b.dataset[k] ? 1 : 0);
-  const res = $('results');
-  Array.from(res.querySelectorAll(':scope > .card'))
-    .sort((a, b) => sign * (cmp(a, b, key) || cmp(a, b, second)) || cmp(a, b, 'id'))
-    .forEach(card => res.append(card));
+/* 並べ直して、先頭から count 件を表示し直す（読み込み済みの写真は読み込み直し） */
+function rerender(count) {
+  photoQueue.length = 0;
+  if (photoObserver) photoObserver.disconnect();
+  closeViewer();
+  releasePhotoUrls(Array.from(photoUrls));
+  $('results').querySelectorAll('.card.editing').forEach(endEdit);
+  $('results').replaceChildren();
+  shownCount = 0;
+  sortRecords();
+  if (!allRecords.length) return showEmpty();
+  showMore(Math.max(PAGE_SIZE, count || 0));
+}
+
+/* 並び順を変えたら、全件を並べ替えて先頭から表示する。編集中の内容があるときは確認する */
+async function applySort() {
+  if (!allRecords.length) { lastSortKey = $('sortKey').value; return; }
+  if (document.querySelector('.card.editing')) {
+    const ok = await askConfirm({
+      title: '並び順の変更',
+      message: '編集中の内容は破棄されます。並び順を変更しますか？',
+      okText: '変更する',
+      danger: true
+    });
+    if (!ok) { $('sortKey').value = lastSortKey; return; }
+  }
+  lastSortKey = $('sortKey').value;
+  rerender(PAGE_SIZE);
+  window.scrollTo({ top: $('results').offsetTop - 60 });
 }
 
 /* ---------- 確認ダイアログ ---------- */
@@ -643,38 +740,62 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* 記録（処方日）を丸ごと削除。写真はDriveのごみ箱へ移動し、シートの行も削除する */
-async function deleteRecord(card, btn) {
-  const photoCount = card.querySelectorAll('.photo').length;
-  const confirmed = await askConfirm({
-    title: '記録の削除',
-    message: '処方日 ' + card.dataset.date + ' の記録を削除します。\n' +
-      '写真' + photoCount + '枚' + (card.querySelector('.memo') ? 'とメモ' : '') + 'も削除されます。\n' +
-      '写真はGoogleドライブのごみ箱へ移動します。記録（スプレッドシートの行）は元に戻せません。',
-    okText: '削除する',
-    danger: true
-  });
-  if (!confirmed || card.dataset.busy) return;
-
+/* 記録のボタン操作（削除・元に戻す・完全に削除）の共通処理。成功したらカードを一覧から外す */
+async function cardAction(card, btn, labels, run) {
+  if (card.dataset.busy) return;
   const err = card.querySelector('.card-msg');
   const buttons = Array.from(card.querySelectorAll('button')).filter(b => !b.disabled);
   card.dataset.busy = '1';
   buttons.forEach(b => { b.disabled = true; });
-  btn.textContent = '削除中…'; err.className = 'msg card-msg';
+  btn.textContent = labels.busy; err.className = 'msg card-msg';
   try {
-    await call(b => b.deleteRecord(card.dataset.id));
+    await call(run);
     releasePhotoUrls(Array.from(card.querySelectorAll('img'), im => im.src));
-    endEdit(card); // 編集中に削除した場合も、編集中の印と追加予定の写真を片付ける
+    endEdit(card); // 編集中に操作した場合も、編集中の印と追加予定の写真を片付ける
     card.remove();
-    searchTotal--;
+    allRecords = allRecords.filter(r => r.id !== card.dataset.id);
+    shownCount = Math.max(0, shownCount - 1);
     refreshResultSummary();
   } catch (e) {
     buttons.forEach(b => { b.disabled = false; });
-    btn.textContent = '削除';
-    err.textContent = '削除に失敗しました：' + e.message; err.className = 'msg card-msg ng';
+    btn.textContent = labels.idle;
+    err.textContent = labels.fail + e.message; err.className = 'msg card-msg ng';
   } finally {
     delete card.dataset.busy;
   }
+}
+
+/* 記録を「削除済み」にする。写真・メモは消さないので、「削除済みの記録だけを表示」から元に戻せる */
+async function deleteRecord(card, btn) {
+  const photoCount = card.querySelectorAll('.photo').length;
+  const confirmed = await askConfirm({
+    title: '記録の削除',
+    message: '処方日 ' + card.dataset.date + ' の記録（写真' + photoCount + '枚' + (card.querySelector('.memo') ? '・メモ' : '') +
+      '）を「削除済み」にします。\n通常の一覧には出なくなりますが、写真とデータは残っており、「削除済みの記録だけを表示」で検索して元に戻せます。',
+    okText: '削除する',
+    danger: true
+  });
+  if (!confirmed) return;
+  await cardAction(card, btn, { busy: '削除中…', idle: '削除', fail: '削除に失敗しました：' }, b => b.deleteRecord(card.dataset.id));
+}
+
+async function restoreRecord(card, btn) {
+  await cardAction(card, btn, { busy: '戻し中…', idle: '元に戻す', fail: '元に戻せませんでした：' }, b => b.restoreRecord(card.dataset.id));
+}
+
+/* 完全に削除：写真（とサムネイル）はDriveのごみ箱へ移動し、シートの行も削除する。元に戻せない */
+async function purgeRecord(card, btn) {
+  const photoCount = card.querySelectorAll('.photo').length;
+  const confirmed = await askConfirm({
+    title: '完全に削除',
+    message: '処方日 ' + card.dataset.date + ' の記録を完全に削除します。\n' +
+      '写真' + photoCount + '枚' + (card.querySelector('.memo') ? 'とメモ' : '') + 'も削除されます。\n' +
+      '写真はGoogleドライブのごみ箱へ移動します。記録（スプレッドシートの行）は元に戻せません。',
+    okText: '完全に削除する',
+    danger: true
+  });
+  if (!confirmed) return;
+  await cardAction(card, btn, { busy: '削除中…', idle: '完全に削除', fail: '削除に失敗しました：' }, b => b.purgeRecord(card.dataset.id));
 }
 /* ---------- 参照：記録の編集（メモの書き換え・写真の追加・削除を、保存でまとめて反映） ---------- */
 function startEdit(card) {
@@ -713,7 +834,7 @@ function startEdit(card) {
   addRow.append(camBtn, libBtn, cam, lib);
   const thumbs = document.createElement('div'); thumbs.className = 'thumbs';
   const hint = document.createElement('p'); hint.className = 'edit-hint';
-  hint.textContent = '写真を削除するときは、下の各写真の「この写真を削除」を押してください。';
+  hint.textContent = '写真を削除するときは、下の各写真の「削除」を押してください。';
   const err = document.createElement('div'); err.className = 'msg edit-msg';
   panel.append(dateLabel, memoLabel, input, foot, addRow, thumbs, hint, err);
   card.querySelector('.memo-box').before(panel);
@@ -730,6 +851,10 @@ function startEdit(card) {
   };
   onFilesPicked(cam, addFilesToEdit);
   onFilesPicked(lib, addFilesToEdit);
+
+  // 入力や変更があるか（ページを離れるときの確認に使う）
+  edit.isDirty = () => dateInput.value !== edit.date || input.value.trim() !== edit.memo ||
+    edit.added.length > 0 || card.querySelector('.photo.removed') !== null;
 
   const actions = document.createElement('div'); actions.className = 'edit-actions';
   const cancel = document.createElement('button');
@@ -752,14 +877,15 @@ function endEdit(card) {
   card.querySelectorAll('.edit-panel, .edit-actions').forEach(el => el.remove());
   card.querySelectorAll('.photo.removed').forEach(wrap => {
     wrap.classList.remove('removed');
-    wrap.querySelector('.photo-toggle').textContent = 'この写真を削除';
+    wrap.querySelector('.photo-toggle').textContent = '削除';
+    wrap.querySelector('.photo-toggle').setAttribute('aria-label', 'この写真を削除');
   });
   card.classList.remove('editing');
   document.body.classList.toggle('editing', document.querySelector('.card.editing') !== null);
 }
 
 /* 保存後の写真を、サーバーが返した並びに合わせる（読み込み済みの写真は再利用し、追加分だけ新しく読み込む） */
-function syncPhotos(card, photoIds) {
+function syncPhotos(card, photoIds, thumbIds) {
   const existing = new Map();
   card.querySelectorAll('.photo').forEach(wrap => existing.set(wrap.dataset.fileId, wrap));
   existing.forEach((wrap, id) => {
@@ -769,10 +895,11 @@ function syncPhotos(card, photoIds) {
   });
   if (photoIds.length) card.querySelectorAll('.empty-photo').forEach(el => el.remove());
   const fresh = [];
-  photoIds.forEach(id => {
+  const grid = card.querySelector('.photos');
+  photoIds.forEach((id, i) => {
     let wrap = existing.get(id);
-    if (!wrap) { wrap = buildPhoto(id); fresh.push(wrap); }
-    card.append(wrap);
+    if (!wrap) { wrap = buildPhoto(id, (thumbIds || [])[i]); fresh.push(wrap); }
+    grid.append(wrap);
   });
   fresh.forEach(observePhotos);
   pumpPhotos();
@@ -817,16 +944,26 @@ async function saveEdit(card, dateInput, input, err, saveBtn) {
     const result = await call(b => b.updateRecord(card.dataset.id, {
       date: dateChanged ? newDate : undefined,
       memo: memoChanged ? newMemo : undefined,
-      addPhotos: edit.added.map(p => p.blob),
+      addPhotos: edit.added.map(p => ({ blob: p.blob, thumb: p.thumb })),
       removePhotoIds: removeIds
     }));
     endEdit(card);
-    setDate(card, result.date);
-    setMemoView(card, result.memo);
-    syncPhotos(card, result.photoIds);
-    if (dateChanged) { applySort(); card.scrollIntoView({ block: 'nearest' }); } // 並び順を保つ（動いた記録が見える位置に）
+    const rec = recOf(card.dataset.id);
+    if (rec) { rec.date = result.date; rec.memo = result.memo; rec.photoIds = result.photoIds; rec.thumbIds = result.thumbIds; }
+    let shownCard = card;
+    if (dateChanged && rec) {
+      // 処方日が変わったので、選んだ並び順に置き直す（動いた記録も表示される件数まで広げる）
+      sortRecords();
+      rerender(Math.max(shownCount, allRecords.indexOf(rec) + 1));
+      shownCard = Array.from($('results').children).find(el => el.dataset && el.dataset.id === rec.id) || card;
+      shownCard.scrollIntoView({ block: 'nearest' });
+    } else {
+      setDate(card, result.date);
+      setMemoView(card, result.memo);
+      syncPhotos(card, result.photoIds, result.thumbIds);
+    }
     if (result.trashFailed) {
-      const note = card.querySelector('.card-msg');
+      const note = shownCard.querySelector('.card-msg');
       note.textContent = '保存しました。ただし、削除した写真' + result.trashFailed + '枚をGoogleドライブのごみ箱へ移せませんでした（記録からは外れています）。';
       note.className = 'msg card-msg ng';
     }
@@ -839,25 +976,99 @@ async function saveEdit(card, dateInput, input, err, saveBtn) {
   }
 }
 
-/* 件数表示と空表示を、現在の検索結果に合わせる */
+/* 件数表示・「もっと見る」・空表示を、現在の検索結果に合わせる */
 function updateCount() {
-  const shown = $('results').querySelectorAll('.card').length;
-  $('count').textContent = searchTotal > shown ? searchTotal + '件中 ' + shown + '件を表示' : (shown || searchTotal) + '件';
+  const total = allRecords.length, rest = total - shownCount;
+  $('count').textContent = rest > 0 ? total + '件中 ' + shownCount + '件を表示' : total + '件';
   $('count').hidden = false;
+  $('moreBox').hidden = rest <= 0;
+  if (rest > 0) $('moreBtn').textContent = 'もっと見る（残り' + rest + '件）';
 }
 function refreshResultSummary() {
-  if (!$('results').querySelector('.card')) return showEmpty();
+  if (!allRecords.length) return showEmpty();
   updateCount();
   updateFab();
 }
 function showEmpty() {
   const empty = document.createElement('div');
   empty.className = 'empty';
-  empty.textContent = '該当するデータはありません';
+  empty.textContent = searchDeleted ? '削除済みの記録はありません' : '該当するデータはありません';
   $('count').hidden = true;
+  $('moreBox').hidden = true;
   $('results').replaceChildren(empty);
   updateFab();
 }
+
+/* ---------- 写真の拡大表示（タップで開く。ピンチで拡大・縮小、前後の写真へ移動できる） ---------- */
+let viewer = null; // { wraps, index, url, token, returnFocus }
+function openViewer(wrap) {
+  const card = wrap.closest('.card');
+  if (!card) return;
+  const wraps = Array.from(card.querySelectorAll('.photo'));
+  viewer = { wraps: wraps, index: wraps.indexOf(wrap), url: null, token: 0, returnFocus: document.activeElement };
+  $('viewer').hidden = false;
+  showViewerPhoto();
+  $('viewerClose').focus();
+}
+function releaseViewerUrl() {
+  if (viewer && viewer.url) { URL.revokeObjectURL(viewer.url); viewer.url = null; }
+}
+async function showViewerPhoto() {
+  const v = viewer, token = ++v.token, wrap = v.wraps[v.index];
+  releaseViewerUrl();
+  const img = $('viewerImg');
+  img.hidden = true; img.removeAttribute('src');
+  $('viewerPos').textContent = (v.index + 1) + ' / ' + v.wraps.length;
+  $('viewerPrev').hidden = v.index === 0;
+  $('viewerNext').hidden = v.index === v.wraps.length - 1;
+  $('viewerMsg').textContent = '読み込み中…'; $('viewerMsg').hidden = false;
+  try {
+    const blob = await call(b => b.getPhoto(wrap.dataset.fileId)); // 拡大表示は元の大きさの写真
+    if (viewer !== v || token !== v.token) return;
+    v.url = URL.createObjectURL(blob);
+    img.src = v.url; img.hidden = false;
+    $('viewerMsg').hidden = true;
+  } catch (e) {
+    if (viewer === v && token === v.token) $('viewerMsg').textContent = '写真を読み込めませんでした';
+  }
+}
+function moveViewer(step) {
+  if (!viewer) return;
+  const next = viewer.index + step;
+  if (next < 0 || next >= viewer.wraps.length) return;
+  viewer.index = next;
+  showViewerPhoto();
+}
+function closeViewer() {
+  if (!viewer) return;
+  releaseViewerUrl();
+  const back = viewer.returnFocus;
+  viewer = null;
+  $('viewerImg').removeAttribute('src');
+  $('viewer').hidden = true;
+  if (back && back.isConnected) back.focus({ preventScroll: true });
+}
+$('viewerClose').addEventListener('click', closeViewer);
+$('viewerPrev').addEventListener('click', () => moveViewer(-1));
+$('viewerNext').addEventListener('click', () => moveViewer(1));
+$('viewerStage').addEventListener('click', e => { if (e.target === $('viewerStage')) closeViewer(); });
+document.addEventListener('keydown', e => {
+  if (!viewer) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeViewer(); }
+  else if (e.key === 'ArrowLeft') moveViewer(-1);
+  else if (e.key === 'ArrowRight') moveViewer(1);
+});
+
+/* ---------- 入力中にページを離れそうなとき（更新・戻る・閉じる）は確認を出す ---------- */
+function hasUnsavedInput() {
+  if (pending.length || $('memo').value.trim()) return true;
+  return Array.from(document.querySelectorAll('.card.editing')).some(card => card._edit && card._edit.isDirty && card._edit.isDirty());
+}
+window.addEventListener('beforeunload', e => {
+  if (!hasUnsavedInput()) return;
+  e.preventDefault();
+  e.returnValue = ''; // 文言はブラウザが決める
+});
 
 /* ---------- 検索結果の上下移動ボタン ---------- */
 function updateFab() {

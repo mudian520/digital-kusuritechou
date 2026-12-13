@@ -45,8 +45,11 @@ input[type=date], input[type=month], input[type=search] { display:block; width:1
 .card small { color:#777; word-break:break-all; }
 .card small.created { display:block; margin-top:2px; }
 .card img { display:block; width:100%; border-radius:8px; border:1px solid var(--line); }
-.photo { margin-top:10px; }
-.ph { padding:30px; text-align:center; color:#999; background:#edf1f8; border-radius:8px; }
+.photos { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:10px; }
+.photo { min-width:0; }
+.photo img { aspect-ratio:1; object-fit:cover; cursor:zoom-in; }
+.ph { aspect-ratio:1; display:flex; align-items:center; justify-content:center; padding:4px; text-align:center; font-size:12px; color:#999; background:#edf1f8; border-radius:8px; }
+.photo .photo-toggle { margin-top:4px; padding:6px; font-size:13px; }
 .empty-photo { margin:10px 0 0; color:#777; font-size:14px; }
 .empty { text-align:center; color:#777; margin-top:30px; }
 .count { margin:16px 0 0; color:#555; font-size:14px; }
@@ -103,3 +106,25 @@ body.editing .fab { display:none !important; }
 .clearable input::-webkit-search-cancel-button { display:none; }
 .clear-x { flex:none; width:44px; height:44px; border:0; background:none; color:#777; font-size:22px; line-height:1; touch-action:manipulation; }
 .clear-x[hidden] { display:none; }
+
+/* 削除済みの記録・検索条件のチェック・「もっと見る」 */
+.check { display:flex; align-items:center; gap:10px; font-weight:normal; min-height:44px; margin:12px 0 0; }
+.check input { width:22px; height:22px; flex:none; }
+.card.deleted { background:#f6f6f6; border-style:dashed; }
+.card small.deleted-at { color:#a12b2b; }
+.card-ops { flex-wrap:wrap; justify-content:flex-end; }
+#moreBox { margin-top:16px; }
+#moreBox[hidden] { display:none; }
+
+/* 写真の拡大表示。ピンチ・スクロールはブラウザの標準操作を使う */
+.viewer { position:fixed; inset:0; z-index:120; display:flex; flex-direction:column; background:rgba(0,0,0,.92); }
+.viewer[hidden] { display:none; }
+.viewer-bar { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; color:#fff; font-size:14px; }
+.viewer-bar button { width:44px; height:44px; border:0; border-radius:50%; background:rgba(255,255,255,.2); color:#fff; font-size:26px; line-height:1; }
+.viewer-stage { flex:1; min-height:0; overflow:auto; display:flex; align-items:center; justify-content:center; touch-action:pan-x pan-y pinch-zoom; -webkit-overflow-scrolling:touch; }
+.viewer-stage img { max-width:100%; max-height:100%; width:auto; height:auto; border:0; border-radius:0; object-fit:contain; }
+.viewer-stage p { color:#ddd; }
+.viewer-nav { position:absolute; top:50%; transform:translateY(-50%); width:44px; height:64px; border:0; border-radius:8px; background:rgba(255,255,255,.2); color:#fff; font-size:34px; line-height:1; }
+.viewer-nav[hidden] { display:none; }
+.viewer-nav.prev { left:6px; }
+.viewer-nav.next { right:6px; }
