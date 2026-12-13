@@ -19,15 +19,14 @@
 
   const RECORDS = 'records';
   const PHOTOS = 'photos';
-  const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ', updated: '更新日時' };
-  const PHOTO_COLUMNS = { id: 'ID', fileId: 'ファイルID', name: 'ファイル名', url: 'URL' };
+  const RECORD_COLUMNS = { id: 'ID', date: '処方日', created: '登録日時', memo: 'メモ', updated: '更新日時', deleted: '削除日時' };
+  const PHOTO_COLUMNS = { id: 'ID', fileId: 'ファイルID', name: 'ファイル名', url: 'URL', thumbId: 'サムネイルID' };
 
   const DEFAULTS = {
     folderName: 'お薬手帳',
     photoFolderName: '写真',
     spreadsheetName: 'お薬手帳DB',
-    maxMemoLength: 500,
-    maxResults: 100 // 検索で返す最大件数（超えたら total で知らせる）
+    maxMemoLength: 500
   };
 
   /** アクセストークンが無い・期限切れ・Google側で無効になった */
@@ -353,6 +352,29 @@
       });
     }
 
+    /**
+     * 写真1枚をアップロードする。item は Blob、または { blob, thumb（一覧用の小さい画像・省略可） }。
+     * uploaded には、アップロードしたDriveのファイルを順に入れる（失敗したときの後片付け用）。
+     * サムネイルは表示を速くするためのもので、アップロードに失敗しても写真本体の保存は続ける
+     */
+    async function uploadPhotoItem(item, baseName, parentId, uploaded) {
+      const blob = item && item.blob ? item.blob : item;
+      const thumb = item && item.blob ? item.thumb : null;
+      const file = await uploadPhoto(blob, baseName + '.jpg', parentId);
+      uploaded.push({ id: file.id });
+      let thumbId = '';
+      if (thumb) {
+        try {
+          const thumbFile = await uploadPhoto(thumb, baseName + '_thumb.jpg', parentId);
+          uploaded.push({ id: thumbFile.id });
+          thumbId = thumbFile.id;
+        } catch (error) {
+          if (error instanceof SessionExpiredError) throw error;
+        }
+      }
+      return { id: file.id, name: baseName + '.jpg', url: file.webViewLink || '', thumbId: thumbId };
+    }
+
     /** メモの前後の空白を除き、文字数の上限を確認する（未指定は空） */
     function normalizeMemo(value) {
       const memo = String(value == null ? '' : value).trim();
@@ -377,29 +399,27 @@
       const registeredAt = deps.now();
       const registeredText = formatDateTime(registeredAt);
       const id = 'YKT-' + formatStamp(registeredAt) + '-' + deps.uuid();
-      const files = [];
+      const uploaded = [], photos = [];
       let photoRange = null, recordRange = null;
 
       try {
         for (let index = 0; index < payload.photos.length; index++) {
-          const name = id + '_' + (index + 1) + '.jpg';
-          const file = await uploadPhoto(payload.photos[index], name, db.photoFolderId);
-          files.push({ id: file.id, name: name, url: file.webViewLink || '' });
+          photos.push(await uploadPhotoItem(payload.photos[index], id + '_' + (index + 1), db.photoFolderId, uploaded));
         }
-        photoRange = await appendRows(db.spreadsheetId, PHOTOS, files.map(function (file) {
-          return buildRow(photoCols, { id: id, fileId: file.id, name: file.name, url: file.url });
+        photoRange = await appendRows(db.spreadsheetId, PHOTOS, photos.map(function (photo) {
+          return buildRow(photoCols, { id: id, fileId: photo.id, name: photo.name, url: photo.url, thumbId: photo.thumbId });
         }));
         recordRange = await appendRows(db.spreadsheetId, RECORDS, [buildRow(recordCols, {
           id: id, date: date, created: registeredText, memo: memo,
           updated: registeredText // 登録時は登録日時と同じ
         })]);
-        return { id: id, date: date, photoCount: files.length };
+        return { id: id, date: date, photoCount: photos.length };
       } catch (error) {
         if (error instanceof SessionExpiredError) {
           // 後片付けもできないため、そのまま通知する（途中まで保存された分は次回の保存に影響しない）
           throw error;
         }
-        throw new Error('保存に失敗しました：' + error.message + await rollback(db, files, photoRange, recordRange));
+        throw new Error('保存に失敗しました：' + error.message + await rollback(db, uploaded, photoRange, recordRange));
       }
     }
 
@@ -439,10 +459,13 @@
      * 条件で記録を探す。条件はすべて省略できる（省略した条件は使わない。全部省略すると全件）。
      * - startMonth / endMonth：処方日の範囲（'yyyy-MM'。片方だけでもよい）
      * - keyword：メモに含まれる言葉。空白で区切って複数指定すると、すべてを含む記録だけ（全角・半角、大文字・小文字は区別しない）
-     * 返り値: { records（処方日が新しい順で、最大 maxResults 件）, total（該当した全件数）, limit（maxResults） }
+     * - options.deleted：true なら「削除済み」の記録だけ、省略なら削除済みを除く
+     * 返り値: 記録の配列（処方日が新しい順）。各記録は { id, date, created, memo, deleted（削除日時・無ければ空）,
+     *         photoIds（写真のファイルID）, thumbIds（一覧用サムネイルのID。無い写真は空文字で、photoIdsと同じ順） }
      */
-    async function search(startMonth, endMonth, keyword) {
+    async function search(startMonth, endMonth, keyword, options) {
       startMonth = startMonth || ''; endMonth = endMonth || '';
+      const onlyDeleted = !!(options && options.deleted);
       if ((startMonth && !isValidMonth(startMonth)) || (endMonth && !isValidMonth(endMonth))) {
         throw new Error('開始月と終了月は、年月で指定してください');
       }
@@ -459,32 +482,37 @@
       ]);
       const rc = tables[0].cols, pc = tables[1].cols;
 
-      const matched = tables[0].rows.map(function (row) {
+      const records = tables[0].rows.map(function (row) {
         return {
           id: cellText(row[rc.id - 1]),
           date: normalizeDate(row[rc.date - 1]),
           created: cellText(row[rc.created - 1]),
-          memo: cellText(row[rc.memo - 1])
+          memo: cellText(row[rc.memo - 1]),
+          deleted: cellText(row[rc.deleted - 1]).trim()
         };
       }).filter(function (record) {
-        if (!record.id || record.date < from || record.date > to) return false;
+        if (!record.id || !record.deleted === onlyDeleted) return false;
+        if (record.date < from || record.date > to) return false;
         if (!record.date && (startMonth || endMonth)) return false; // 年月で絞るときは、処方日が空の記録は除く
         const memo = foldText(record.memo);
         return words.every(function (word) { return memo.indexOf(word) >= 0; });
       }).sort(function (a, b) {
         return a.date === b.date ? (a.created < b.created ? 1 : -1) : (a.date < b.date ? 1 : -1);
       });
-      const records = matched.slice(0, config.maxResults);
-      if (!records.length) return { records: [], total: matched.length, limit: config.maxResults };
+      if (!records.length) return [];
 
       const photosById = {};
       tables[1].rows.forEach(function (row) {
         const id = cellText(row[pc.id - 1]);
         if (!id) return;
-        (photosById[id] = photosById[id] || []).push(cellText(row[pc.fileId - 1]));
+        (photosById[id] = photosById[id] || []).push({ fileId: cellText(row[pc.fileId - 1]), thumbId: cellText(row[pc.thumbId - 1]) });
       });
-      records.forEach(function (record) { record.photoIds = photosById[record.id] || []; });
-      return { records: records, total: matched.length, limit: config.maxResults };
+      records.forEach(function (record) {
+        const photos = photosById[record.id] || [];
+        record.photoIds = photos.map(function (photo) { return photo.fileId; });
+        record.thumbIds = photos.map(function (photo) { return photo.thumbId; });
+      });
+      return records;
     }
 
     /* ----- 写真の取得・削除 ----- */
@@ -497,7 +525,7 @@
 
     /**
      * 記録1件と、その写真の行を読む（削除・編集で共通）。
-     * 返り値: { rc, pc（列番号）, row（記録の行の値）, rowNumber（記録の行番号・1始まり）, photos: [{fileId, row}]（シートの並び順） }
+     * 返り値: { rc, pc（列番号）, row（記録の行の値）, rowNumber（記録の行番号・1始まり）, photos: [{fileId, thumbId, row}]（シートの並び順） }
      */
     async function loadRecord(db, recordId) {
       const tables = await Promise.all([
@@ -509,28 +537,55 @@
       if (index < 0) throw new Error('このアプリに登録されていない記録です');
       const photos = [];
       tables[1].rows.forEach(function (row, i) {
-        if (cellText(row[pc.id - 1]) === recordId) photos.push({ fileId: cellText(row[pc.fileId - 1]), row: i + 2 });
+        if (cellText(row[pc.id - 1]) === recordId) photos.push({ fileId: cellText(row[pc.fileId - 1]), thumbId: cellText(row[pc.thumbId - 1]), row: i + 2 });
       });
       return { rc: rc, pc: pc, row: tables[0].rows[index], rowNumber: index + 2, photos: photos };
     }
 
+    /** ファイルをごみ箱へ移す。すでに無い（404）場合は成功とみなす */
+    async function trashIfExists(fileId) {
+      if (!fileId) return;
+      try {
+        await trash(fileId);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+    }
+
+    function recordCell(rowNumber, column) { return RECORDS + '!' + columnLetter(column) + rowNumber; }
+
+    /** 記録の「削除日時」を付ける／消す（行も写真もそのまま。更新日時も書き換える） */
+    async function setDeleted(recordId, deleted) {
+      if (!recordId) throw new Error('記録IDが指定されていません');
+      const db = await ensureDatabase();
+      const record = await loadRecord(db, recordId);
+      const rc = record.rc, now = formatDateTime(deps.now());
+      await writeCells(db.spreadsheetId, [
+        { range: recordCell(record.rowNumber, rc.deleted), values: [[deleted ? now : '']] },
+        { range: recordCell(record.rowNumber, rc.updated), values: [[now]] }
+      ]);
+      return { recordId: recordId, deleted: deleted ? now : '' };
+    }
+
+    /** 記録を「削除済み」にする。シートの行と写真は消さないので、あとで元に戻せる */
+    function deleteRecord(recordId) { return setDeleted(recordId, true); }
+
+    /** 削除済みの記録を元に戻す */
+    function restoreRecord(recordId) { return setDeleted(recordId, false); }
+
     /**
-     * 記録（処方日）を丸ごと削除する。写真はDriveのごみ箱へ移動し、photosの行とrecordsの行を削除する。
+     * 記録を完全に削除する（元に戻せない）。写真とサムネイルはDriveのごみ箱へ移動し、photosの行とrecordsの行を削除する。
      * ごみ箱への移動が1枚でも失敗したら、シートは変えない（再実行できる）。
      */
-    async function deleteRecord(recordId) {
+    async function purgeRecord(recordId) {
       if (!recordId) throw new Error('記録IDが指定されていません');
       const db = await ensureDatabase();
       const record = await loadRecord(db, recordId);
       const photoRows = record.photos;
 
       for (const photo of photoRows) {
-        if (!photo.fileId) continue;
-        try {
-          await trash(photo.fileId);
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) throw error; // すでに無い場合は行だけ削除する
-        }
+        await trashIfExists(photo.fileId);
+        await trashIfExists(photo.thumbId);
       }
       await deleteRows(db, photoRows.map(function (photo) {
         return { title: PHOTOS, row: photo.row };
@@ -541,8 +596,8 @@
     /**
      * 登録済みの記録を編集する（処方日・メモの書き換え、写真の追加・削除をまとめて1回で行う）。
      * payload: { date（省略すると処方日は変更しない）, memo（省略するとメモは変更しない・空文字で消す）,
-     *           addPhotos: [Blob], removePhotoIds: [ファイルID] }
-     * 登録日時・IDは変わらない。写真が0枚になる削除は拒否する（記録ごと消すときは deleteRecord）。
+     *           addPhotos: [Blob または {blob, thumb}], removePhotoIds: [ファイルID] }
+     * 登録日時・IDは変わらない。写真が0枚になる削除は拒否する（記録ごと消すときは deleteRecord）。削除済みの記録は編集できない。
      * 途中で失敗したときは、書いた行を戻し、アップロードした写真はごみ箱へ移す。
      * 削除した写真のごみ箱移動だけは、記録の更新後に行い、失敗しても記録は更新済みとして trashFailed で知らせる。
      */
@@ -561,6 +616,7 @@
       const oldMemo = cellText(record.row[rc.memo - 1]);
       const oldDate = normalizeDate(record.row[rc.date - 1]);
       const oldUpdated = cellText(record.row[rc.updated - 1]);
+      if (cellText(record.row[rc.deleted - 1]).trim()) throw new Error('削除済みの記録は編集できません。元に戻してから編集してください');
 
       const removed = removeIds.map(function (fileId) {
         const found = own.filter(function (photo) { return photo.fileId === fileId; })[0];
@@ -572,9 +628,9 @@
         throw new Error('写真は1枚以上必要です。記録ごと消すときは「削除」を使ってください');
       }
 
-      const files = [];
+      const uploaded = [], added = [];
       let photoRange = null, cellsWritten = false;
-      const cell = function (column) { return RECORDS + '!' + columnLetter(column) + record.rowNumber; };
+      const cell = function (column) { return recordCell(record.rowNumber, column); };
       const now = deps.now();
       const date = payload.date === undefined ? oldDate : String(payload.date);
       // 書き換えるセル（元の値も持っておき、失敗したら戻す）。処方日・メモは変わったときだけ
@@ -586,13 +642,11 @@
       try {
         const stamp = formatStamp(now);
         for (let index = 0; index < addPhotos.length; index++) {
-          const name = recordId + '_add' + stamp + '_' + (index + 1) + '.jpg';
-          const file = await uploadPhoto(addPhotos[index], name, db.photoFolderId);
-          files.push({ id: file.id, name: name, url: file.webViewLink || '' });
+          added.push(await uploadPhotoItem(addPhotos[index], recordId + '_add' + stamp + '_' + (index + 1), db.photoFolderId, uploaded));
         }
-        if (files.length) {
-          photoRange = await appendRows(db.spreadsheetId, PHOTOS, files.map(function (file) {
-            return buildRow(pc, { id: recordId, fileId: file.id, name: file.name, url: file.url });
+        if (added.length) {
+          photoRange = await appendRows(db.spreadsheetId, PHOTOS, added.map(function (photo) {
+            return buildRow(pc, { id: recordId, fileId: photo.id, name: photo.name, url: photo.url, thumbId: photo.thumbId });
           }));
         }
         if (changed) { // 処方日・メモ・更新日時は1回の書き込みでまとめて更新する
@@ -610,31 +664,32 @@
             await writeCells(db.spreadsheetId, edits.map(function (edit) { return { range: cell(edit.column), values: [[edit.old]] }; }));
           } catch (e) { notes += ' 処方日・メモ・更新日時を元に戻せませんでした：' + e.message; }
         }
-        throw new Error('保存に失敗しました：' + error.message + (await rollback(db, files, photoRange, null)) + notes);
+        throw new Error('保存に失敗しました：' + error.message + (await rollback(db, uploaded, photoRange, null)) + notes);
       }
 
       let trashFailed = 0;
       for (const photo of removed) {
-        if (!photo.fileId) continue;
         try {
-          await trash(photo.fileId);
+          await trashIfExists(photo.fileId);
+          await trashIfExists(photo.thumbId);
         } catch (error) {
-          if (error instanceof SessionExpiredError) { trashFailed++; continue; }
-          if (!(error instanceof ApiError && error.status === 404)) trashFailed++; // すでに無い場合は問題なし
+          trashFailed++; // 記録の更新は済んでいるので、失敗は数えて知らせる
         }
       }
       return {
         recordId: recordId,
         date: date,
         memo: memoChanged ? memo : oldMemo,
-        photoIds: kept.map(function (photo) { return photo.fileId; }).concat(files.map(function (file) { return file.id; })),
+        photoIds: kept.concat(added.map(function (photo) { return { fileId: photo.id, thumbId: photo.thumbId }; })).map(function (photo) { return photo.fileId; }),
+        thumbIds: kept.concat(added.map(function (photo) { return { fileId: photo.id, thumbId: photo.thumbId }; })).map(function (photo) { return photo.thumbId; }),
         trashFailed: trashFailed
       };
     }
 
     return {
       ensureDatabase: ensureDatabase, getAccount: getAccount, save: save, search: search,
-      getPhoto: getPhoto, deleteRecord: deleteRecord, updateRecord: updateRecord
+      getPhoto: getPhoto, deleteRecord: deleteRecord, restoreRecord: restoreRecord, purgeRecord: purgeRecord,
+      updateRecord: updateRecord
     };
   }
 
