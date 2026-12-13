@@ -63,23 +63,17 @@
     <div class="row">
       <div class="field">
         <label for="startMonth">開始月</label>
-        <div class="clearable">
-          <input type="month" id="startMonth">
-          <button class="clear-x" type="button" aria-label="開始月を消す" onclick="clearField('startMonth')" hidden>×</button>
-        </div>
+        <input type="month" id="startMonth">
       </div>
       <div class="field">
         <label for="endMonth">終了月</label>
-        <div class="clearable">
-          <input type="month" id="endMonth">
-          <button class="clear-x" type="button" aria-label="終了月を消す" onclick="clearField('endMonth')" hidden>×</button>
-        </div>
+        <input type="month" id="endMonth">
       </div>
     </div>
     <label for="memoQuery">メモ</label>
     <div class="clearable">
       <input type="search" id="memoQuery" maxlength="100" placeholder="メモに含まれる言葉（空白で複数指定）" enterkeyhint="search" autocomplete="off">
-      <button class="clear-x" type="button" aria-label="メモの条件を消す" onclick="clearField('memoQuery')" hidden>×</button>
+      <button class="clear-x" type="button" aria-label="メモの条件を消す" onclick="clearMemoQuery()" hidden>×</button>
     </div>
     <label for="sortKey">並び順</label>
     <select id="sortKey" onchange="applySort()">
@@ -410,24 +404,21 @@ async function save() {
 }
 
 /* ---------- 参照：開始月・終了月・メモで検索（条件はすべて省略できる。全部省略すると全件） ---------- */
-const CONDITION_IDS = ['startMonth', 'endMonth', 'memoQuery'];
-// 入力があるときだけ、各条件の「×」（消すボタン）を出す
-function syncClearButtons() {
-  CONDITION_IDS.forEach(id => { $(id).parentElement.querySelector('.clear-x').hidden = !$(id).value; });
+// メモの条件は、入力があるときだけ「×」（消すボタン）を出す
+function syncMemoClear() { $('memoQuery').parentElement.querySelector('.clear-x').hidden = !$('memoQuery').value; }
+function clearMemoQuery() {
+  $('memoQuery').value = '';
+  syncMemoClear();
+  $('memoQuery').focus();
 }
-function clearField(id) {
-  $(id).value = '';
-  syncClearButtons();
-  $(id).focus();
-}
-CONDITION_IDS.forEach(id => ['input', 'change'].forEach(type => $(id).addEventListener(type, syncClearButtons)));
+$('memoQuery').addEventListener('input', syncMemoClear);
 $('memoQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
 // 初期値：年月は当月、メモは空
 function resetConditions() {
   $('startMonth').value = currentMonthStr();
   $('endMonth').value = currentMonthStr();
   $('memoQuery').value = '';
-  syncClearButtons();
+  syncMemoClear();
 }
 resetConditions();
 
