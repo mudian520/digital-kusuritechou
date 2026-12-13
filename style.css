@@ -96,10 +96,10 @@ body.editing .fab { display:none !important; }
 .counter.near { color:#b9770e; }
 .counter.full { color:#c0392b; font-weight:bold; }
 
-/* 検索条件の入力欄：入力があるときだけ右端に「×」を出す */
-.clearable { position:relative; }
-.clearable input { padding-right:44px; }
+/* 検索条件の入力欄：枠は外側に付け、入力欄と「×」を横に並べる（重ねない）。
+   iPhoneの年月入力は、重ねた「×」より前面に来て、押しても選択画面が開いてしまうため */
+.clearable { display:flex; align-items:center; min-height:48px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+.clearable input { flex:1; min-width:0; border:0; background:transparent; padding-right:4px; }
 .clearable input::-webkit-search-cancel-button { display:none; }
-.clearable input[type=month]::-webkit-calendar-picker-indicator { margin-right:30px; }
-.clear-x { position:absolute; right:2px; top:50%; transform:translateY(-50%); width:44px; height:44px; border:0; background:none; color:#777; font-size:22px; line-height:1; }
+.clear-x { flex:none; width:44px; height:44px; border:0; background:none; color:#777; font-size:22px; line-height:1; touch-action:manipulation; }
 .clear-x[hidden] { display:none; }
